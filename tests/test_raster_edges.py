@@ -74,11 +74,11 @@ CASES = {
 
 @pytest.mark.parametrize("name", sorted(CASES))
 @pytest.mark.parametrize("lowpass", [False, True])
-@pytest.mark.parametrize("exact", [False, True])
+@pytest.mark.parametrize("fast", [False, True])
 @pytest.mark.parametrize("near_crossing", [False, True])
-def test_edge_case(name, lowpass, exact, near_crossing):
+def test_edge_case(name, lowpass, fast, near_crossing):
     ref, out = run_both(scene(CASES[name]), 0, IDENT, near_z=NEAR, lowpass=lowpass, aux=True,
-                        exact_tiles=exact, near_crossing=near_crossing)
+                        fast_sort=fast, near_crossing=near_crossing)
     assert_close(ref, out, True)
 
 
@@ -93,7 +93,7 @@ def test_near_crossing_toggles_the_disc(name):
 def test_off_centre_principal_point():
     cam = dict(CAM, cx=10.0, cy=40.0)
     s = scene([((0.2, -0.1, 2.0), quat((1, 1, 0), 0.5), (0.3, 0.1), 0.9, (1, 0, 0)), BG_WALL])
-    ref, out = run_both(s, 0, IDENT, cam=cam, near_z=NEAR, lowpass=False, aux=True, exact_tiles=True)
+    ref, out = run_both(s, 0, IDENT, cam=cam, near_z=NEAR, lowpass=False, aux=True)
     assert_close(ref, out, True)
 
 

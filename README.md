@@ -94,8 +94,9 @@ point. It defaults to the image centre, with pixel `(i, j)` centred at
 - **Extras** (`with_extras=True`): alpha, camera-space normal, and median
   depth. `render(..., depth_ratio=r)` blends expected depth toward median
   depth.
-- **`exact_tiles`**: bins each splat only to the tiles its ellipse touches.
-  Same image, fewer splat-tile pairs.
+- **`fast_sort`**: sorts on a 32-bit key with a log-depth code: about half
+  the sort time, but splats within ~1e-5 relative depth may swap order
+  (a few hundred pixels per frame at most, measured).
 - **`max_sigma`**: truncates splats at that many standard deviations
   instead of at their exact `alpha_min` contour. Faster, with a slightly
   different image.
@@ -117,22 +118,34 @@ universally correct:
   and rasterizes splats whose octree leaf intersects the view frustum.
   `leaf_max` (see `build_octree`) is the key knob — bigger leaves mean
   cheaper index-building and coarser culling, smaller leaves mean tighter
-  culling at more per-frame index-building overhead. Culled splats are
-  read in place by the kernel, never copied.
+  culling at more per-frame overhead. Culled splats are read in place by
+  the kernel, never copied, and culled renders are bit-identical to brute
+  force. It pays on large scenes seen from inside; on small models it
+  costs ~0.1 ms.
 - **Two-level LOD** [STILL NOT FULLY SUPPORTED](`octree_lod=True`, built via `compute_lod=True` in
   `load_or_build_octree`): leaves whose projected screen size falls below
   `lod_leaf_pixel_threshold` render as one precomputed, moment-matched
   "proxy" Gaussian instead of their full splat set.
 - **In-memory compression** (`compression_level=0..3` in
-  `load_gaussian_model`): fp16 storage, then progressively truncated
-  spherical harmonics. Reduces VRAM, and the kernel's per-splat stage,
-  which is memory-bound, reads half the bytes.
+  `load_gaussian_model`). Level 1 stores everything as fp16: half the
+  VRAM (232 to 116 bytes per splat at SH degree 3) and slightly faster
+  rendering, at ~48 dB against fp32. Levels 2 and 3 also truncate the
+  spherical harmonics to degree 1 or 0 (44 and 26 bytes per splat). That
+  is a memory feature only: it saves no render time, and losing
+  view-dependent colour costs ~22 dB. Use it when a scene would not
+  otherwise fit (fp16 fits ~30M splats in 8 GB of VRAM, degree 1 ~80M).
 - **Opacity pruning** (`opacity_threshold` in `load_gaussian_model`):
   permanently drops splats at or under a given activated opacity at load
   time — on real trained models this is often a majority of all splats.
 
 Every technique above is documented in more depth in its own module's
 docstring (`culling/octree.py`, `lod.py`, `compression.py`).
+
+Deprecated (they still work, and warn once): `exact_tiles` is ignored, it
+no longer saved time. `culling_narrow_phase` and `screen_size_culling`
+are correct, but on every model measured they cost time without saving
+rasterizer work, since the kernel rejects off-screen and tiny splats
+itself.
 
 ## Chunk streaming for a scene too large to load at once
 

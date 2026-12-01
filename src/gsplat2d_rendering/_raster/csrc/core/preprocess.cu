@@ -24,8 +24,8 @@ __device__ __forceinline__ float footprint_pad(float extent) { return 0.01f + 1e
 // loses most of its digits in float, and the footprint is redone in double.
 constexpr float kFloatGap = 0.05f;
 
-struct Ellipse {  // pixel units; {c + X : X^T M^-1 X <= 1}
-  float xc, yc, m12, m22, hx, hy, det, pad;
+struct Ellipse {  // pixel units: centre and bounding half-extents
+  float xc, yc, hx, hy, pad;
   bool valid;
 };
 
@@ -54,18 +54,13 @@ __device__ __forceinline__ Ellipse image_ellipse(Vec3 p, Vec3 h1, Vec3 h2, float
   R s = r2 * iq * iq;
   R fx = cam.fx, fy = cam.fy;
   R m11 = s * (g1x * g1x + g2x * g2x - r2 * g0x * g0x) * fx * fx;
-  R m12 = s * (g1x * g1y + g2x * g2y - r2 * g0x * g0y) * fx * fy;
   R m22 = s * (g1y * g1y + g2y * g2y - r2 * g0y * g0y) * fy * fy;
   Ellipse e{};
   e.xc = (float)(fx * xc + R(cam.cx));
   e.yc = (float)(fy * yc + R(cam.cy));
-  e.m12 = (float)m12;
-  e.m22 = (float)m22;
   R hx = sqrt(m11 > R(0) ? m11 : R(0)), hy = sqrt(m22 > R(0) ? m22 : R(0));
-  R det = m11 * m22 - m12 * m12;
   e.hx = (float)hx;
   e.hy = (float)hy;
-  e.det = (float)(det > R(0) ? det : R(0));
   e.valid = isfinite(e.xc) && isfinite(e.yc) && isfinite(e.hx) && isfinite(e.hy);
   e.pad = footprint_pad(fmaxf(e.hx, e.hy));
   return e;
@@ -173,7 +168,6 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
       y_lo = fminf(y_lo, cy_px - rl - 0.5f);
       y_hi = fmaxf(y_hi, cy_px + rl - 0.5f);
     }
-    have_conic = false;  // the union is not one conic
   }
   // Clamp in float before converting: a huge footprint must not overflow int.
   int ix0 = (int)fmaxf(ceilf(x_lo), 0.f), ix1 = (int)fminf(floorf(x_hi), (float)(W_px - 1));
@@ -220,19 +214,7 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
   }
   out.box[i] = box;
 
-  ExactConic ec;
-  ec.valid = false;
-  if (opt.exact_tiles && have_conic) {
-    ec.valid = true;
-    ec.xc = e.xc; ec.yc = e.yc; ec.m12 = e.m12; ec.m22 = e.m22;
-    ec.hx = e.hx;
-    ec.det = e.det;
-    ec.pad = e.pad;
-    store_conic(out.conic, i, ec);
-  } else if (out.conic) {
-    store_conic(out.conic, i, ec);
-  }
-  out.count[i] = count_tiles(rect, ec, cam.width);
+  out.count[i] = count_tiles(rect);
 }
 
 }  // namespace

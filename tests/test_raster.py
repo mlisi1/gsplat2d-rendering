@@ -29,7 +29,7 @@ def run_both(scene, sh_degree, w2c, cam=CAM, half=False, **opts):
     if half:
         quats, ls, logits, dc, rest = (t.half() for t in (quats, ls, logits, dc, rest))
     campos = campos_of(w2c)
-    perf = {k: opts.pop(k) for k in ("exact_tiles", "fast_sort") if k in opts}
+    perf = {k: opts.pop(k) for k in ("fast_sort",) if k in opts}
     ref = reference_render(means, quats.float(), ls.float(), logits.float(), dc.float(),
                            rest.float(), sh_degree, w2c=w2c, campos=campos, **cam, **opts)
     dev = [t.cuda() for t in (means, quats, ls, logits, dc, rest)]
@@ -57,11 +57,11 @@ def assert_close(ref, out, aux, tol=TOL):
 W2C = look_at_w2c((0.3, -3.0, 0.8), (0.0, 0.0, 0.0))
 
 
-@pytest.mark.parametrize("lowpass,aux,exact,half",
+@pytest.mark.parametrize("lowpass,aux,fast,half",
                          list(itertools.product([False, True], repeat=4)))
-def test_modes_match_reference(lowpass, aux, exact, half):
+def test_modes_match_reference(lowpass, aux, fast, half):
     scene = random_scene(1500, sh_degree=2, seed=1)
-    ref, out = run_both(scene, 2, W2C, half=half, lowpass=lowpass, aux=aux, exact_tiles=exact)
+    ref, out = run_both(scene, 2, W2C, half=half, lowpass=lowpass, aux=aux, fast_sort=fast)
     assert_close(ref, out, aux)
 
 
@@ -69,7 +69,7 @@ def test_modes_match_reference(lowpass, aux, exact, half):
 @pytest.mark.parametrize("lowpass", [False, True])
 def test_max_sigma(max_sigma, lowpass):
     scene = random_scene(1000, seed=5)
-    ref, out = run_both(scene, 1, W2C, lowpass=lowpass, max_sigma=max_sigma, exact_tiles=True)
+    ref, out = run_both(scene, 1, W2C, lowpass=lowpass, max_sigma=max_sigma)
     assert_close(ref, out, False)
 
 
@@ -93,17 +93,16 @@ def test_background_and_rgb8():
     assert torch.equal(o8, expect)
 
 
-def test_exact_tiles_same_image_fewer_pairs():
-    scene = random_scene(3000, seed=4, scale_range=(-3.0, -0.5))
-    dev = [t.cuda() for t in scene]
-    kw = dict(w2c=W2C, campos=campos_of(W2C), width=640, height=480, fx=600.0, fy=600.0,
-              cx=320.0, cy=240.0, lowpass=False, aux=True)
-    box = rasterize(*dev, 1, exact_tiles=False, **kw)
-    exact = rasterize(*dev, 1, exact_tiles=True, **kw)
-    for k in ("rgb", "depth", "alpha", "normal", "median_depth"):
-        assert torch.equal(getattr(box, k), getattr(exact, k)), k
-    assert exact.num_pairs <= box.num_pairs
-    assert exact.num_pairs < box.num_pairs  # tilted discs must save something
+def test_exact_tiles_is_ignored_with_one_warning(capsys):
+    from gsplat2d_rendering import _log
+    _log._deprecations_shown.discard("exact_tiles")
+    dev = [t.cuda() for t in random_scene(500, seed=4)]
+    kw = dict(w2c=W2C, campos=campos_of(W2C), lowpass=True, **CAM)
+    plain = rasterize(*dev, 1, **kw)
+    for _ in range(2):
+        ignored = rasterize(*dev, 1, exact_tiles=True, **kw)
+    assert torch.equal(plain.rgb, ignored.rgb) and plain.num_pairs == ignored.num_pairs
+    assert capsys.readouterr().out.count("exact_tiles is deprecated") == 1
 
 
 def test_empty_and_all_culled():

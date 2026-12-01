@@ -140,7 +140,6 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   rec.zkey = scratch.get<uint32_t>(n);
   rec.zrange = scratch.get<uint32_t>(2);
   rec.box = scratch.get<int4>(n);
-  rec.conic = opt.exact_tiles ? scratch.get<float>((size_t)kConicFloats * n) : nullptr;
   rec.count = scratch.get<long long>(n);
   long long* ends = scratch.get<long long>(n);
   uint2* ranges = scratch.get<uint2>(num_tiles);

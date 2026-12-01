@@ -65,3 +65,14 @@ def info(module: str, msg: str) -> None:
 def verbose(module: str, msg: str) -> None:
     if _level >= VERBOSE:
         print(f"{_tag(module)} {msg}")
+
+
+_deprecations_shown: set[str] = set()
+
+
+def deprecated(module: str, option: str, msg: str) -> None:
+    """A warning() shown once per process per option, so a caller that
+    rebuilds renderers in a loop (chunk streaming) is not flooded."""
+    if option not in _deprecations_shown:
+        _deprecations_shown.add(option)
+        warning(module, f"{option} is deprecated: {msg}")

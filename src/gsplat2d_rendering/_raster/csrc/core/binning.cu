@@ -30,8 +30,7 @@ __global__ void emit_kernel(SplatRecords rec, const long long* ends, int n, int 
     float t = hi > lo ? (logf(__uint_as_float(rec.zkey[i])) - lo) / (hi - lo) : 0.f;
     code = (K)fminf(fmaxf(t * levels, 0.f), levels);
   }
-  ExactConic e = load_conic(rec.conic, i);
-  for_each_tile(tile_rect(rec.box[i]), e, width, [&](int tx, int ty) {
+  for_each_tile(tile_rect(rec.box[i]), [&](int tx, int ty) {
     keys[k] = ((K)(ty * tiles_x + tx) << depth_bits) | code;
     vals[k] = (uint32_t)i;
     ++k;

@@ -151,29 +151,15 @@ pixel outside its binned tiles. The relative term covers thin ellipses,
 whose half width is the square root of a small difference and so has an
 error of about `sqrt(eps)` times the long axis.
 
-### Exact tiles
+### Exact tiles (removed)
 
-`exact_tiles` bins a splat only to the tiles its ellipse touches. For a
-tile row whose pixel centres span `Y ∈ [ya, yb]` (relative to the centre,
-clipped to `±sqrt(M22)`), the ellipse's x-interval at height `Y` is
-
-```
-X = (M12·Y ± sqrt(det M · (M22 - Y²))) / M22
-```
-
-The ellipse is convex, so its leftmost point over the band is the left
-end at `ya` or `yb`, or the global leftmost point `(-sqrt(M11), -M12/sqrt(M11))`
-if that lies in the band. The rightmost point is found the same way.
-Count and emit both call `for_each_tile` (`preprocess.cuh`); if they
-disagreed, emit would write past the scanned offsets.
-
-Measured on a 7.2M-splat model at 1920×1080 with low-pass off, it cut
-pairs by about 20% but saved no time. Since the raster stage skips splats
-per warp patch (below), pairs that miss most of a tile cost little, and
-on a 5M-splat model it is now slightly slower (12.6 against 12.2 ms), so
-it stays off by default and is not extended to the low-pass union. It is
-off when low-pass is on (the union is not one conic) and for
-near-plane-crossing splats.
+`exact_tiles` used to bin a splat only to the tiles its ellipse touches
+(per tile row, the ellipse's x-interval over the row band). It cut pairs
+by about 20%, but once the raster stage skipped splats per warp patch,
+pairs that miss most of a tile cost little and it became slower (5M
+splats: 12.6 against 12.2 ms), while adding a second tile-coverage path
+to the count/emit invariant and 32 bytes of scratch per splat. The
+option is accepted and ignored, with a one-time warning.
 
 ## Binning and raster
 
@@ -259,8 +245,8 @@ the math above: every pixel against every splat, no tiles. The tests
 require the kernel to match it to `1e-4`:
 
 - `tests/test_raster.py`: every combination of low-pass, aux,
-  exact_tiles and fp16 inputs; every SH degree; background and `rgb8`.
-  Also checks that `exact_tiles` gives an identical image with fewer pairs.
+  fast_sort and fp16 inputs; every SH degree; background and `rgb8`;
+  `index` and `row_ranges` against gathered copies, bit for bit.
 - `tests/test_raster_edges.py`: centre just past the near plane, a disc
   crossing it, edge-on and degenerate discs, discs off every image edge
   and on the last row and column, opacity just above and below

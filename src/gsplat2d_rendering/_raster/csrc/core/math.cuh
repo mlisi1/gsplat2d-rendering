@@ -94,7 +94,6 @@ struct SplatRecords {
   uint32_t* zkey;  // [N] float bits of p.z (positive, so bits compare like values)
   uint32_t* zrange;  // [2] min, max of zkey over on-screen splats
   int4* box;       // [N] inclusive pixel bounding box; tiles via tile_rect
-  float* conic;    // [8N] centred ellipse for exact tiles, see preprocess.cuh
   long long* count;  // [N] tiles touched
 };
 

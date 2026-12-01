@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import torch
 
-from gsplat2d_rendering._log import info, verbose
+from gsplat2d_rendering._log import deprecated, info, verbose
 from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
 from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs, visible_leaf_mask_torch
@@ -88,9 +88,17 @@ class SplatRenderer:
         # Renderer callers, pays a real per-frame CPU copy -- a cost most
         # callers (e.g. a sensor sim only wanting RGB+depth) shouldn't pay.
         self.with_extras = with_extras
-        # Same image, fewer splat-tile pairs; off until measured faster on
-        # a caller's own scenes (it adds per-splat work to save per-pair work).
-        self.exact_tiles = exact_tiles
+        # Deprecated, measured on real models (tools/bench.py): exact_tiles
+        # no longer saves time; the narrow-phase and screen-size culls are
+        # correct but cost time without saving splat-tile pairs, since the
+        # kernel rejects off-screen and tiny splats cheaply itself.
+        if exact_tiles:
+            deprecated(__name__, "exact_tiles", "ignored; it no longer saves time")
+        for option, on in (("culling_narrow_phase", culling_narrow_phase),
+                           ("screen_size_culling", screen_size_culling)):
+            if on:
+                deprecated(__name__, option, "it costs time without saving rasterizer work")
+        self.exact_tiles = False
         # > 0 truncates every splat at this many standard deviations (see
         # _raster.rasterize); 0 draws each to its exact alpha_min contour.
         self.max_sigma = max_sigma
@@ -270,7 +278,7 @@ class SplatRenderer:
             cx=proj_camera.cx, cy=proj_camera.cy,
             width=int(proj_camera.width), height=int(proj_camera.height),
             campos=proj_camera.campos, near_z=proj_camera.znear,
-            lowpass=model.surfel_lowpass, aux=aux, exact_tiles=self.exact_tiles,
+            lowpass=model.surfel_lowpass, aux=aux,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
             near_crossing=self.near_crossing, index=index, row_ranges=row_ranges,
             fast_sort=self.fast_sort,

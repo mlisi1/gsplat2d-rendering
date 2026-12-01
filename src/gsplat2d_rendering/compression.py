@@ -9,21 +9,19 @@ job to cache the compressed result themselves; this module only compresses
 what's already in memory.
 
 Level 0: no change.
-Level 1: every field genuinely stored as float16 -- halves the model's
-         resting VRAM footprint and (more importantly for render time) the
-         memory traffic `GaussianModel.render_fields` moves when masking/
-         gathering a frame's visible subset, since that's a bandwidth-bound
-         op. Activation math (sigmoid/exp/normalize in model.py) still
-         runs in float32 -- render_fields upcasts right after masking,
-         before activating, so this produces numerically the same values
-         as computing everything in float32 on a once-fp16-rounded input,
-         just with less data actually moved. The rasterizer reads fp16
-         attributes directly, so no per-frame float32 copy is made either;
-         positions are upcast to float32 at the rasterizer boundary.
-Level 2: level 1 + SH `f_rest` truncated to `target_sh_degree` (default 1)
-         -- real reduction in tensor size and SH-eval cost on top.
-Level 3: level 1 + SH dropped entirely (degree 0, view-independent color
-         only) -- maximal reduction.
+Level 1: every field stored as float16: half the model's VRAM (232 to 116
+         bytes per splat at SH degree 3) and half the bytes the kernel's
+         memory-bound per-splat stage reads, which it reads as stored (no
+         per-frame float32 copy). Measured ~48 dB against float32.
+Level 2: level 1 + SH `f_rest` truncated to `target_sh_degree` (default 1):
+         44 bytes per splat at degree 1.
+Level 3: level 1 + SH dropped entirely (degree 0, view-independent colour):
+         26 bytes per splat.
+
+Levels 2 and 3 are a memory feature only. The kernel evaluates colour
+just for on-screen splats, so dropping SH saves no measurable render
+time, while losing view-dependent colour costs ~22 dB on a real model.
+Use them when a scene would not otherwise fit in VRAM or RAM.
 """
 from __future__ import annotations
 

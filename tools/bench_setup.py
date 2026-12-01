@@ -19,7 +19,6 @@ CONFIGS: dict[str, tuple[dict, dict]] = {
     "culled": ({}, {"octree": True}),
     "culled_narrow": ({}, {"octree": True, "culling_narrow_phase": True}),
     "culled_screen": ({}, {"octree": True, "screen_size_culling": True}),
-    "exact_tiles": ({}, {"exact_tiles": True}),
     "max_sigma3": ({}, {"max_sigma": 3.0}),
     "fast_sort": ({}, {"fast_sort": True}),
     "fast_culled": ({}, {"octree": True, "fast_sort": True}),
