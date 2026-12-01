@@ -252,7 +252,7 @@ class SplatRenderer:
             self._proxies_raw, camera, lap, render_mode=render_mode,
             narrow_phase=self.culling_narrow_phase, margin=self.culling_margin,
             screen_size=self.screen_size_culling, min_pixel_radius=self.screen_size_min_pixels,
-            sparsity=sparsity, bounds=bounds, min_opacity=min_opacity,
+            sparsity=sparsity, bounds=bounds, min_opacity=min_opacity, lowpass=model.surfel_lowpass,
         )
         raw, index, row_ranges, count = sel.raw, sel.index, sel.row_ranges, sel.count
         lap("gather")

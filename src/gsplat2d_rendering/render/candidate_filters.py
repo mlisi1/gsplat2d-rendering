@@ -27,10 +27,10 @@ from typing import Callable
 import torch
 
 from gsplat2d_rendering.camera import Camera
+from gsplat2d_rendering.culling.frustum import splat_reach
 from gsplat2d_rendering.culling import (
     visible_point_mask_bounds_torch,
     visible_point_mask_exact_torch,
-    visible_point_mask_screen_size_torch,
 )
 
 _XYZ, _OPACITY, _SCALING, _ROTATION, _FEATURES_DC, _FEATURES_REST = range(6)
@@ -50,6 +50,7 @@ def apply_candidate_filters(
     sparsity: int,
     bounds: Bounds | None,
     min_opacity: float,
+    lowpass: bool = True,
 ) -> torch.Tensor | None:
     """`fields`: the model's full raw tensors; `index`: the candidate rows
     (None = all of them). Returns the surviving rows, in order. Each test
@@ -63,20 +64,24 @@ def apply_candidate_filters(
                  else index[::sparsity])
     lap("sparsity")
 
+    def reach():
+        # Where each candidate can draw (splat_reach), for both tests below.
+        return splat_reach(rows(fields[_XYZ]).float(), rows(fields[_SCALING]),
+                           rows(fields[_OPACITY]), camera.world_view_transform,
+                           min(camera.fx, camera.fy), lowpass)
+
     if narrow_phase and has_leaf_gather:
-        # Exact per-point frustum test on the leaf-gathered candidates
-        # (K-sized, not N), positions upcast just for the test.
+        world, _ = reach()
         keep = visible_point_mask_exact_torch(rows(fields[_XYZ]).float(), camera.full_proj_transform,
-                                              margin=margin)
+                                              margin=margin, reach=world)
         index = _narrow(index, keep)
     lap("narrow_cull")
 
     if screen_size and has_leaf_gather:
-        keep = visible_point_mask_screen_size_torch(
-            rows(fields[_XYZ]).float(), torch.exp(rows(fields[_SCALING]).float()),
-            camera.world_view_transform, camera.fx, camera.fy, min_pixel_radius=min_pixel_radius,
-        )
-        index = _narrow(index, keep)
+        # Lossy by design: drops splats whose whole footprint, low-pass blob
+        # included, is under min_pixel_radius.
+        _, pixel = reach()
+        index = _narrow(index, pixel >= min_pixel_radius)
     lap("screen_size_cull")
 
     if bounds is not None:

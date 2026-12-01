@@ -70,61 +70,72 @@ def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
     return torch.cat([node_aabbs[:, :3] - pad, node_aabbs[:, 3:] + pad], dim=1)
 
 
+def splat_reach(xyz: torch.Tensor, log_scales: torch.Tensor, opacity_logits: torch.Tensor,
+                world_view_transform: torch.Tensor, focal: float, lowpass: bool,
+                alpha_min: float = 1.0 / 255.0) -> tuple[torch.Tensor, torch.Tensor]:
+    """How far each splat can draw, as (world radius, pixel radius), with
+    the rasterizer's own cutoff: o * exp(-rho/2) >= alpha_min, i.e.
+    r = sqrt(2 ln(o / alpha_min)) standard deviations of the larger scale.
+    With the 2DGS low-pass a splat also draws a screen-space blob of radius
+    r / sqrt(2) px around its projected centre, however small it is; that
+    is folded into both radii (in world units at the splat's depth).
+    Splats behind the camera get infinite radii (never culled here)."""
+    o = torch.sigmoid(opacity_logits.float().reshape(-1))
+    r = torch.sqrt(2.0 * torch.log(o / alpha_min).clamp_min(0.0))
+    world = r * log_scales.float().amax(dim=-1).exp()
+    depth = (torch.cat([xyz, xyz.new_ones((xyz.shape[0], 1))], dim=-1) @ world_view_transform)[:, 2]
+    safe = depth.clamp_min(1e-6)
+    pixel = focal * world / safe
+    if lowpass:
+        blob = r * 0.70710678 + 0.5
+        pixel = torch.maximum(pixel, blob)
+        world = world + blob * safe / focal
+    inf = torch.full_like(world, float("inf"))
+    behind = depth <= 0
+    return torch.where(behind, inf, world), torch.where(behind, inf, pixel)
+
+
 def visible_point_mask_exact_torch(
     xyz: torch.Tensor, full_proj_transform: torch.Tensor, margin: float = 0.0,
+    reach: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Exact per-point Gribb-Hartmann test against the same 5 planes as
-    `visible_leaf_mask_torch` (no far plane, same rationale), but on point
-    centers directly instead of a leaf's AABB -- a narrow-phase refinement
-    meant to run only on the (much smaller) candidate set that already
-    passed the leaf-level broad phase, not the full point cloud, so it
-    stays cheap.
+    """Per-splat frustum test against the same planes as
+    `visible_leaf_mask_torch` (no far plane, same rationale), meant for the
+    candidates that already passed the leaf-level broad phase.
 
-    `margin`: this tests splat *centers*, which have zero screen-space
-    extent, unlike the splats actually being rendered -- at margin=0 a
-    splat can visibly pop out right as its center crosses the frustum edge,
-    before its rendered footprint has actually left the screen. Inflates
-    the plane test by this amount to compensate; tune from what you
-    actually see at the frame edges, this isn't derived from splat scale."""
+    `reach`: each splat's world radius (`splat_reach`). A splat is kept
+    while any of it can be in front of every side plane; the near plane
+    tests the centre only, as the rasterizer does. Without `reach` only
+    centres are tested, which drops splats centred just outside the view
+    that still draw inside it (on a real 1M-splat model: 39 dB against
+    rendering them). `margin`: extra slack, in world units when `reach` is
+    given, else in raw clip-plane units."""
     normals, d_vals = _frustum_planes(full_proj_transform)
     dots = xyz @ normals.T + d_vals  # [K, 5]
-    return (dots >= -margin).all(dim=1)
+    if reach is None:
+        return (dots >= -margin).all(dim=1)
+    dist = dots / normals.norm(dim=1)
+    side = (dist[:, :4] >= -(reach.unsqueeze(1) + margin)).all(dim=1)
+    return side & (dist[:, 4] >= -margin)
 
 
 def visible_point_mask_screen_size_torch(
     xyz: torch.Tensor, scales: torch.Tensor, world_view_transform: torch.Tensor,
     focal_x: float, focal_y: float, cutoff: float = 3.0, min_pixel_radius: float = 1.0,
 ) -> torch.Tensor:
-    """Screen-space size test: culls candidates whose projected footprint
-    is smaller than `min_pixel_radius` pixels -- a splat that small
-    contributes negligible unique detail. Meant to run only on points that
-    already passed the frustum broad phase, same reasoning as
-    `visible_point_mask_exact_torch`. Also reusable (with cutoff=1.0) for a
-    leaf-level LOD fine/coarse decision, applied to a leaf's own
-    center/radius instead of one splat's.
-
-    Deliberately a coarse, conservative proxy rather than the rasterizer's
-    exact projected-conic footprint (docs/rasterizer.md): the standard
-    pinhole approximation, projected radius ~= focal * world_radius /
-    depth, with `world_radius` the *larger* in-plane scale axis (worst
-    case, so this never underestimates and over-culls) times `cutoff`.
-    The rasterizer's own cutoff is sqrt(2 ln(255 * opacity)) standard
-    deviations, at most ~3.33; the default 3.0 covers nearly all of it.
-    Points behind the camera (depth <= 0)
-    are never culled here -- that's frustum culling's job, not this test's;
-    a non-positive depth just means 'not testable, keep it'."""
+    """Screen-size estimate: keeps points whose radius, focal * cutoff *
+    larger scale / depth, is at least `min_pixel_radius` pixels. Used with
+    cutoff=1.0 for leaf-level LOD decisions on a leaf's centre/radius. For
+    splats, prefer `splat_reach`'s pixel radius: this estimate ignores
+    opacity and the low-pass blob, which keeps sub-pixel splats ~2 px wide.
+    Points behind the camera are kept: that is frustum culling's job."""
     n = xyz.shape[0]
-    ones = xyz.new_ones((n, 1))
-    xyz_h = torch.cat([xyz, ones], dim=-1)
-    p_view = xyz_h @ world_view_transform
-    depth = p_view[:, 2]
-
+    xyz_h = torch.cat([xyz, xyz.new_ones((n, 1))], dim=-1)
+    depth = (xyz_h @ world_view_transform)[:, 2]
     world_radius = scales.amax(dim=-1) * cutoff
     focal = (focal_x + focal_y) * 0.5
-    safe_depth = torch.clamp(depth, min=1e-6)
-    pixel_radius = focal * world_radius / safe_depth
-
-    return (depth <= 0) | (pixel_radius >= min_pixel_radius)
+    radius = focal * world_radius / torch.clamp(depth, min=1e-6)
+    return (depth <= 0) | (radius >= min_pixel_radius)
 
 
 def visible_point_mask_bounds_torch(
