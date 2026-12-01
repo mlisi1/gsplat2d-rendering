@@ -185,12 +185,30 @@ near-plane-crossing splats.
    to the host to size the pair buffers. This is the frame's only sync.
 3. Emit: `key = (tile_id << 31) | float_bits(p.z)`, value = splat index.
    `p.z > 0`, so its bits fit in 31.
-4. `cub::DeviceRadixSort::SortPairs` over bits `[begin, 31 + bit_width(num_tiles))`.
+4. `cub::DeviceRadixSort::SortPairs` over bits `[begin, 31 + bit_width(num_tiles - 1))`.
    `begin` drops just enough low depth-mantissa bits (at most 6) to fit
    the key in 40 bits, one 8-bit radix pass fewer at common resolutions;
    it only reorders splats within ~1e-6 relative depth of each other
    (measured: ≥ 75 dB PSNR against the full key). The sort is stable,
    and emit order follows splat index, so tied depths keep index order.
+
+   `fast_sort` (opt-in) uses a 32-bit key instead: the tile id above a
+   log-depth code, `round((log z - log z_min) / (log z_max - log z_min) · (2^b - 1))`
+   over this frame's on-screen depth range (`b = min(32 - tile bits, 24)`;
+   preprocess reduces `z_min`/`z_max` with one atomic per warp). That
+   resolves ~3e-6 to 1e-5 relative depth at 720p, where raw float bits in
+   the same width would give ~5e-4, their exponent covering depths no
+   frame uses. Half the key bytes and one pass fewer halve the sort:
+
+   | | sort ms | frame ms | PSNR vs default | pixels off > 1/255 |
+   |---|---|---|---|---|
+   | bonsai, 1559×1039 | 0.70 → 0.27 | 4.85 → 4.65 | 73 dB | |
+   | 7.2M splats, 720p | 1.42 → 0.66 | 6.20 → 5.35 | 53 dB | 0–0.07% |
+   | 5M splats, 720p | 1.75 → 0.86 | 9.70 → ~9.4 | 79 dB | |
+
+   The 53 dB is near-coplanar splats (~10 µm apart at 10 m) swapping
+   order, which changes blended colour on a few hundred pixels. Off by
+   default because of that.
 5. Per-tile `[start, end)` ranges over the sorted keys.
 6. Raster: one 16×16 block per tile, records staged through shared memory
    256 at a time, front to back. Each warp covers an 8×4 patch of the

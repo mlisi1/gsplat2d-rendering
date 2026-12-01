@@ -24,8 +24,11 @@ struct Scratch {
   }
 };
 
-constexpr int kSortBits = 40;
-constexpr int kMaxDroppedDepthBits = 6;
+// fast_sort keys are 32-bit: tile id above, a log-depth code below
+// (binning.cu). Below this many depth bits the image size is refused;
+// above 24 a float depth code has no more precision to give.
+constexpr int kMinDepthBits = 12;
+constexpr int kMaxDepthBits = 24;
 
 int bit_width(unsigned v) {
   int b = 0;
@@ -55,6 +58,35 @@ bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOpt
   return true;
 }
 
+// Emit, sort over [begin_bit, end_bit), per-tile ranges. A scratch failure
+// sets scratch.failed and returns cudaErrorMemoryAllocation.
+template <typename K>
+cudaError_t sort_pairs(Scratch& scratch, const SplatRecords& rec, const long long* ends, int n,
+                       int tiles_x, int width, int depth_bits, int begin_bit, int end_bit,
+                       long long num_pairs, uint2* ranges, uint32_t*& sorted_vals,
+                       cudaStream_t stream) {
+  K* keys = scratch.get<K>(num_pairs);
+  K* keys_alt = scratch.get<K>(num_pairs);
+  uint32_t* vals = scratch.get<uint32_t>(num_pairs);
+  uint32_t* vals_alt = scratch.get<uint32_t>(num_pairs);
+  if (scratch.failed) return cudaErrorMemoryAllocation;
+  cudaError_t err = launch_emit<K>(rec, ends, n, tiles_x, width, depth_bits, keys, vals, stream);
+  if (err != cudaSuccess) return err;
+  cub::DoubleBuffer<K> kb(keys, keys_alt);
+  cub::DoubleBuffer<uint32_t> vb(vals, vals_alt);
+  size_t bytes = 0;
+  err = cub::DeviceRadixSort::SortPairs(nullptr, bytes, kb, vb, (int)num_pairs, begin_bit, end_bit,
+                                        stream);
+  if (err != cudaSuccess) return err;
+  void* temp = scratch.get<char>(bytes);
+  if (scratch.failed) return cudaErrorMemoryAllocation;
+  err = cub::DeviceRadixSort::SortPairs(temp, bytes, kb, vb, (int)num_pairs, begin_bit, end_bit,
+                                        stream);
+  if (err != cudaSuccess) return err;
+  sorted_vals = vb.Current();
+  return launch_ranges<K>(kb.Current(), num_pairs, depth_bits, ranges, stream);
+}
+
 }  // namespace
 
 #define SR_CUDA(expr)                       \
@@ -73,6 +105,9 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   Scratch scratch{alloc, alloc_ctx};
   int tiles_x = (cam.width + kTile - 1) / kTile, tiles_y = (cam.height + kTile - 1) / kTile;
   int num_tiles = tiles_x * tiles_y;
+  int tile_bits = bit_width((unsigned)(num_tiles - 1));
+  int depth_bits = min(32 - tile_bits, kMaxDepthBits);
+  if (opt.fast_sort && depth_bits < kMinDepthBits) return kErrInvalidArgument;
   int n = in.n;
 
   // Range culling: pack the visible ranges' rows back to back, so every
@@ -103,6 +138,7 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   rec.rec = scratch.get<float4>(4ull * n);
   rec.blob = opt.lowpass ? scratch.get<float4>(n) : nullptr;
   rec.zkey = scratch.get<uint32_t>(n);
+  rec.zrange = scratch.get<uint32_t>(2);
   rec.box = scratch.get<int4>(n);
   rec.conic = opt.exact_tiles ? scratch.get<float>((size_t)kConicFloats * n) : nullptr;
   rec.count = scratch.get<long long>(n);
@@ -110,6 +146,8 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   uint2* ranges = scratch.get<uint2>(num_tiles);
   SR_ALLOC(scratch);
 
+  SR_CUDA(cudaMemsetAsync(rec.zrange, 0xFF, sizeof(uint32_t), stream));
+  SR_CUDA(cudaMemsetAsync(rec.zrange + 1, 0, sizeof(uint32_t), stream));
   SurfelInputs work = in;
   work.n = n;
   SR_CUDA(launch_preprocess(work, compact_starts, cam, opt, tiles_x, tiles_y, rec, stream));
@@ -130,30 +168,19 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   SR_CUDA(cudaMemsetAsync(ranges, 0, sizeof(uint2) * num_tiles, stream));
   uint32_t* sorted_vals = nullptr;
   if (num_pairs > 0) {
-    unsigned long long* keys = scratch.get<unsigned long long>(num_pairs);
-    unsigned long long* keys_alt = scratch.get<unsigned long long>(num_pairs);
-    uint32_t* vals = scratch.get<uint32_t>(num_pairs);
-    uint32_t* vals_alt = scratch.get<uint32_t>(num_pairs);
-    SR_ALLOC(scratch);
-    SR_CUDA(launch_emit(rec, ends, n, tiles_x, cam.width, keys, vals, stream));
-
-    cub::DoubleBuffer<unsigned long long> kb(keys, keys_alt);
-    cub::DoubleBuffer<uint32_t> vb(vals, vals_alt);
-    // The lowest depth mantissa bits only order splats within ~1e-6
-    // relative depth of each other. Dropping just enough of them to fit the
-    // key in 40 bits saves one 8-bit radix pass at common resolutions;
-    // splats left tied keep index order (the sort is stable).
-    int end_bit = kTileShift + bit_width((unsigned)num_tiles);
-    int begin_bit = end_bit > kSortBits ? min(end_bit - kSortBits, kMaxDroppedDepthBits) : 0;
-    size_t sort_bytes = 0;
-    SR_CUDA(cub::DeviceRadixSort::SortPairs(nullptr, sort_bytes, kb, vb, (int)num_pairs, begin_bit,
-                                            end_bit, stream));
-    void* sort_temp = scratch.get<char>(sort_bytes);
-    SR_ALLOC(scratch);
-    SR_CUDA(cub::DeviceRadixSort::SortPairs(sort_temp, sort_bytes, kb, vb, (int)num_pairs, begin_bit,
-                                            end_bit, stream));
-    SR_CUDA(launch_ranges(kb.Current(), num_pairs, ranges, stream));
-    sorted_vals = vb.Current();
+    if (opt.fast_sort) {
+      SR_CUDA(sort_pairs<uint32_t>(scratch, rec, ends, n, tiles_x, cam.width, depth_bits, 0,
+                                   tile_bits + depth_bits, num_pairs, ranges, sorted_vals, stream));
+    } else {
+      // Float depth bits above bit 31 (p.z > 0 leaves it free). The lowest
+      // mantissa bits only order splats within ~1e-6 relative depth;
+      // dropping just enough to fit 40 bits saves one radix pass.
+      int end_bit = 31 + tile_bits;
+      int begin_bit = end_bit > 40 ? min(end_bit - 40, 6) : 0;
+      SR_CUDA(sort_pairs<uint64_t>(scratch, rec, ends, n, tiles_x, cam.width, 31, begin_bit,
+                                   end_bit, num_pairs, ranges, sorted_vals, stream));
+    }
+    if (scratch.failed) return kErrOutOfMemory;
   }
 
   SR_CUDA(launch_raster(rec, sorted_vals, ranges, cam, opt, out, tiles_x, tiles_y, stream));

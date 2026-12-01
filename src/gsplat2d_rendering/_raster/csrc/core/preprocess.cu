@@ -3,7 +3,12 @@
 // Per-splat stage: transform, cull, colour, and the screen footprint that
 // binning uses. One thread per splat. Footprint math (cutoff radius, dual
 // conic, centred ellipse form) is derived in docs/rasterizer.md.
+#include <cooperative_groups.h>
+#include <cooperative_groups/reduce.h>
+
 #include "preprocess.cuh"
+
+namespace cg = cooperative_groups;
 
 namespace surfel_raster {
 namespace {
@@ -200,7 +205,19 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
   out.rec[4 * i + 2] = make_float4(n.x, n.y, n.z, c);
   out.rec[4 * i + 3] = make_float4(rgb.x, rgb.y, rgb.z, logf(o));
   if (opt.lowpass) out.blob[i] = make_float4(cx_px, cy_px, p.z, 0.f);
-  out.zkey[i] = __float_as_uint(p.z);
+  uint32_t zbits = __float_as_uint(p.z);
+  out.zkey[i] = zbits;
+  if (opt.fast_sort) {
+    // The frame's on-screen depth range, for the log-depth sort key: one
+    // atomic per warp.
+    auto lanes = cg::coalesced_threads();
+    uint32_t zlo = cg::reduce(lanes, zbits, cg::less<uint32_t>());
+    uint32_t zhi = cg::reduce(lanes, zbits, cg::greater<uint32_t>());
+    if (lanes.thread_rank() == 0) {
+      atomicMin(&out.zrange[0], zlo);
+      atomicMax(&out.zrange[1], zhi);
+    }
+  }
   out.box[i] = box;
 
   ExactConic ec;

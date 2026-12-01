@@ -29,7 +29,7 @@ def run_both(scene, sh_degree, w2c, cam=CAM, half=False, **opts):
     if half:
         quats, ls, logits, dc, rest = (t.half() for t in (quats, ls, logits, dc, rest))
     campos = campos_of(w2c)
-    perf = {k: opts.pop(k) for k in ("exact_tiles",) if k in opts}
+    perf = {k: opts.pop(k) for k in ("exact_tiles", "fast_sort") if k in opts}
     ref = reference_render(means, quats.float(), ls.float(), logits.float(), dc.float(),
                            rest.float(), sh_degree, w2c=w2c, campos=campos, **cam, **opts)
     dev = [t.cuda() for t in (means, quats, ls, logits, dc, rest)]
@@ -166,3 +166,27 @@ def test_row_ranges_match_gathered_rows():
     assert hidden.num_pairs == 0 and hidden.alpha.abs().max().item() == 0.0
     with pytest.raises(RuntimeError):
         rasterize(*dev, 1, row_ranges=(offsets, visible), index=rows.int(), **kw)
+
+
+@pytest.mark.parametrize("lowpass", [False, True])
+def test_fast_sort_matches_reference(lowpass):
+    """The 32-bit log-depth key: random scenes have no near-equal depths, so
+    the order, and the image, must match the reference."""
+    scene = random_scene(300, seed=7)
+    ref, out = run_both(scene, 1, W2C, lowpass=lowpass, aux=True, fast_sort=True)
+    assert_close(ref, out, True)
+
+
+def test_fast_sort_single_tile_and_flat_depth():
+    """One tile leaves every key bit to depth (capped at 24); all splats at
+    one depth make the log range empty."""
+    scene = random_scene(50, seed=8)
+    cam = dict(fx=12.0, fy=12.0, cx=7.5, cy=7.5, width=16, height=16)
+    ref, out = run_both(scene, 1, W2C, cam=cam, lowpass=True, fast_sort=True)
+    assert_close(ref, out, False)
+    means = scene[0].clone()
+    means[:, 1] = 0.0  # W2C looks along about +y: every splat at about one depth
+    flat = (means,) + tuple(scene[1:])
+    a = rasterize(*[t.cuda() for t in flat], 1, w2c=W2C, campos=campos_of(W2C), **CAM)
+    b = rasterize(*[t.cuda() for t in flat], 1, w2c=W2C, campos=campos_of(W2C), fast_sort=True, **CAM)
+    assert torch.isfinite(b.rgb).all() and b.num_pairs == a.num_pairs

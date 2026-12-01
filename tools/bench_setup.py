@@ -21,12 +21,14 @@ CONFIGS: dict[str, tuple[dict, dict]] = {
     "culled_screen": ({}, {"octree": True, "screen_size_culling": True}),
     "exact_tiles": ({}, {"exact_tiles": True}),
     "max_sigma3": ({}, {"max_sigma": 3.0}),
+    "fast_sort": ({}, {"fast_sort": True}),
+    "fast_culled": ({}, {"octree": True, "fast_sort": True}),
     "fp16": ({"compression_level": 1}, {}),
     "fp16_culled": ({"compression_level": 1}, {"octree": True}),
     "sh1": ({"compression_level": 2, "target_sh_degree": 1}, {}),
     "sh0": ({"compression_level": 3}, {}),
 }
-DEFAULT_CONFIGS = "brute,culled,fp16,fp16_culled,max_sigma3"
+DEFAULT_CONFIGS = "brute,culled,fast_sort,fp16,max_sigma3"
 
 
 @dataclass

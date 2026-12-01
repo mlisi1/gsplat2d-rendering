@@ -45,7 +45,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
                                      std::vector<double> intr, int64_t width, int64_t height,
                                      double near_z, std::vector<double> campos, bool lowpass,
                                      bool aux, bool exact_tiles, bool near_crossing,
-                                     bool want_rgb8,
+                                     bool want_rgb8, bool fast_sort,
                                      std::vector<double> thresholds,
                                      std::vector<double> background,
                                      c10::optional<torch::Tensor> index,
@@ -123,6 +123,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   opt.aux = aux;
   opt.exact_tiles = exact_tiles;
   opt.near_crossing = near_crossing;
+  opt.fast_sort = fast_sort;
   opt.alpha_min = (float)thresholds[0];
   opt.alpha_max = (float)thresholds[1];
   opt.t_min = (float)thresholds[2];

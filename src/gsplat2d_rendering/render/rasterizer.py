@@ -72,7 +72,7 @@ class SplatRenderer:
                  octree_lod: bool = False, lod_leaf_pixel_threshold: float = 16.0,
                  with_extras: bool = False, exact_tiles: bool = False,
                  max_sigma: float = 0.0, near_crossing: bool = False,
-                 verbose_log: bool = False):
+                 fast_sort: bool = False, verbose_log: bool = False):
         self.model = model
         self.device = device
         self.octree = octree
@@ -98,22 +98,15 @@ class SplatRenderer:
         # previous kernel did; on draws their in-front part (whole-image
         # footprint, so expensive with many such discs).
         self.near_crossing = near_crossing
+        # Opt-in: half the sort time, near-equal depths may swap (_raster.rasterize).
+        self.fast_sort = fast_sort
         self.background = (0.0, 0.0, 0.0)
         self.last_visible_count = model.num_points
-        # A plain closure over `device` (the local parameter, not
-        # `self.device`) rather than the bound method `self._sync` --
-        # `self._sync` would hold a reference back to this very instance via
-        # its `__self__`, creating SplatRenderer -> profiler -> sync_fn ->
-        # SplatRenderer, a genuine reference cycle that plain refcounting can
-        # never free (only Python's cyclic GC can, and only if/when it
-        # happens to run). _sync()'s only real dependency is the device
-        # string, which is immutable for this instance's lifetime, so
-        # capturing it directly avoids the cycle at its root instead of
-        # working around it with periodic gc.collect() calls -- verified: a
-        # caller that discards and reconstructs many SplatRenderer instances
-        # in a tight loop (e.g. Kestrel's chunk streaming) now frees each one
-        # via ordinary refcounting the instant the last external reference
-        # drops, with no gc involvement needed at all.
+        # A closure over `device`, not the bound method self._sync: that
+        # would make SplatRenderer -> profiler -> sync_fn -> SplatRenderer a
+        # reference cycle, freed only by the cyclic GC. Callers that rebuild
+        # renderers in a loop (chunk streaming) rely on refcounting freeing
+        # each one as soon as it is dropped.
         def _sync_fn(_device: str = device) -> None:
             if _device.startswith("cuda") and torch.cuda.is_available():
                 torch.cuda.synchronize()
@@ -280,6 +273,7 @@ class SplatRenderer:
             lowpass=model.surfel_lowpass, aux=aux, exact_tiles=self.exact_tiles,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
             near_crossing=self.near_crossing, index=index, row_ranges=row_ranges,
+            fast_sort=self.fast_sort,
         )
         if count is not None:
             # rasterize already synchronized past the copy, so this is free.

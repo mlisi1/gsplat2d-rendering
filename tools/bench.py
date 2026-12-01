@@ -15,7 +15,9 @@ models are loaded one at a time.
     python tools/bench.py MODEL.ply --orbit 5 --compare base.pt  # first config vs saved
 
 `--kernels` adds a per-CUDA-kernel breakdown (torch.profiler). Octree
-configs build or load the octree cache next to the PLY.
+configs build or load the octree cache next to the PLY, and reorder the
+model for every config loaded with it; splats at equal depth keep model
+order, so compare saved images only between runs with the same --configs.
 """
 from __future__ import annotations
 

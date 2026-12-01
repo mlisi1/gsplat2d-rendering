@@ -56,6 +56,11 @@ struct SurfelOptions {
   // plane. Off (the default) culls them: they need a whole-image footprint,
   // which is slow, and the previous renderer never drew them either.
   bool near_crossing = false;
+  // Sort pairs on a 32-bit key with a log-depth code (~1e-5 relative depth
+  // at 720p) instead of a 40-bit one with float depth bits: about half the
+  // sort time, but splats closer in depth than that may swap order (a
+  // handful of pixels per frame; see docs/rasterizer.md).
+  bool fast_sort = false;
   float alpha_min = 1.f / 255.f;
   float alpha_max = 0.99f;
   float t_min = 1e-4f;

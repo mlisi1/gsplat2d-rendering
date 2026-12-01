@@ -63,9 +63,6 @@ __device__ __forceinline__ bool row_span(const ExactConic& e, const int4& rect, 
   return tx0 <= tx1;
 }
 
-// p.z > 0, so its float bits fit in 31 and the tile id starts at bit 31.
-constexpr int kTileShift = 31;
-
 __device__ __forceinline__ int4 tile_rect(const int4& box) {
   return make_int4(box.x / kTile, box.y / kTile, box.z / kTile, box.w / kTile);
 }
@@ -99,10 +96,14 @@ cudaError_t launch_preprocess(const SurfelInputs& in, const long long* compact_s
                               const SurfelCamera& cam, const SurfelOptions& opt, int tiles_x,
                               int tiles_y, const SplatRecords& out, cudaStream_t stream);
 
+// Pair keys: (tile << depth_bits) | depth code, K = uint64_t (float bits)
+// or uint32_t (log code, fast_sort); see binning.cu.
+template <typename K>
 cudaError_t launch_emit(const SplatRecords& rec, const long long* ends, int n, int tiles_x,
-                        int width, unsigned long long* keys, uint32_t* vals, cudaStream_t stream);
+                        int width, int depth_bits, K* keys, uint32_t* vals, cudaStream_t stream);
 
-cudaError_t launch_ranges(const unsigned long long* keys, long long num_pairs, uint2* ranges,
+template <typename K>
+cudaError_t launch_ranges(const K* keys, long long num_pairs, int depth_bits, uint2* ranges,
                           cudaStream_t stream);
 
 cudaError_t launch_raster(const SplatRecords& rec, const uint32_t* vals, const uint2* ranges,

@@ -64,7 +64,7 @@ class Renderer:
                  screen_size_min_pixels: float = 1.0, octree_lod: bool = False,
                  lod_leaf_pixel_threshold: float = 16.0, with_extras: bool = False,
                  exact_tiles: bool = False, max_sigma: float = 0.0,
-                 near_crossing: bool = False):
+                 near_crossing: bool = False, fast_sort: bool = False):
         self.device = device
         self.with_depth = with_depth
         self._rasterizer = SplatRenderer(
@@ -73,7 +73,8 @@ class Renderer:
             culling_margin=culling_margin, screen_size_culling=screen_size_culling,
             screen_size_min_pixels=screen_size_min_pixels, octree_lod=octree_lod,
             lod_leaf_pixel_threshold=lod_leaf_pixel_threshold, with_extras=with_extras,
-            exact_tiles=exact_tiles, max_sigma=max_sigma, near_crossing=near_crossing)
+            exact_tiles=exact_tiles, max_sigma=max_sigma, near_crossing=near_crossing,
+            fast_sort=fast_sort)
 
     @property
     def last_visible_count(self) -> int:

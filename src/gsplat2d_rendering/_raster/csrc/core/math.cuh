@@ -91,7 +91,8 @@ __device__ __forceinline__ Vec3 eval_sh(int degree, Vec3 dir, Coef coef) {
 struct SplatRecords {
   float4* rec;     // [4N]
   float4* blob;    // [N], low-pass only
-  uint32_t* zkey;  // [N] float bits of p.z (positive, so bits sort like values)
+  uint32_t* zkey;  // [N] float bits of p.z (positive, so bits compare like values)
+  uint32_t* zrange;  // [2] min, max of zkey over on-screen splats
   int4* box;       // [N] inclusive pixel bounding box; tiles via tile_rect
   float* conic;    // [8N] centred ellipse for exact tiles, see preprocess.cuh
   long long* count;  // [N] tiles touched
