@@ -167,14 +167,13 @@ if that lies in the band. The rightmost point is found the same way.
 Count and emit both call `for_each_tile` (`preprocess.cuh`); if they
 disagreed, emit would write past the scanned offsets.
 
-Measured on a 7.2M-splat model at 1920×1080 with low-pass off, it cuts
-pairs by about 20% (8.7M to 7.0M) but saves no time (16.7 against 16.3 ms):
-the per-row span math costs about what the pairs save. With low-pass on
-(the default) it does nothing yet. Extending it to the blob union is
-possible, since the projected centre lies inside the ellipse, so the
-row-span hull is exact enough. It stays off by default until that pays. It is off when
-low-pass is on (the union is not one conic) and for near-plane-crossing
-splats.
+Measured on a 7.2M-splat model at 1920×1080 with low-pass off, it cut
+pairs by about 20% but saved no time. Since the raster stage skips splats
+per warp patch (below), pairs that miss most of a tile cost little, and
+on a 5M-splat model it is now slightly slower (12.6 against 12.2 ms), so
+it stays off by default and is not extended to the low-pass union. It is
+off when low-pass is on (the union is not one conic) and for
+near-plane-crossing splats.
 
 ## Binning and raster
 
