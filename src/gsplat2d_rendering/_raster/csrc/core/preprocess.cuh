@@ -63,6 +63,13 @@ __device__ __forceinline__ bool row_span(const ExactConic& e, const int4& rect, 
   return tx0 <= tx1;
 }
 
+// p.z > 0, so its float bits fit in 31 and the tile id starts at bit 31.
+constexpr int kTileShift = 31;
+
+__device__ __forceinline__ int4 tile_rect(const int4& box) {
+  return make_int4(box.x / kTile, box.y / kTile, box.z / kTile, box.w / kTile);
+}
+
 template <typename F>
 __device__ __forceinline__ void for_each_tile(const int4& rect, const ExactConic& e, int width,
                                               F f) {

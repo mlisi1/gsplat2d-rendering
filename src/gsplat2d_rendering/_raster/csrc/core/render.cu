@@ -24,6 +24,9 @@ struct Scratch {
   }
 };
 
+constexpr int kSortBits = 40;
+constexpr int kMaxDroppedDepthBits = 6;
+
 int bit_width(unsigned v) {
   int b = 0;
   while (v) {
@@ -74,7 +77,7 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   rec.rec = scratch.get<float4>(4ull * n);
   rec.blob = opt.lowpass ? scratch.get<float4>(n) : nullptr;
   rec.zkey = scratch.get<uint32_t>(n);
-  rec.rect = scratch.get<int4>(n);
+  rec.box = scratch.get<int4>(n);
   rec.conic = opt.exact_tiles ? scratch.get<float>((size_t)kConicFloats * n) : nullptr;
   rec.count = scratch.get<long long>(n);
   long long* ends = scratch.get<long long>(n);
@@ -108,13 +111,18 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
 
     cub::DoubleBuffer<unsigned long long> kb(keys, keys_alt);
     cub::DoubleBuffer<uint32_t> vb(vals, vals_alt);
-    int end_bit = 32 + bit_width((unsigned)num_tiles);
+    // The lowest depth mantissa bits only order splats within ~1e-6
+    // relative depth of each other. Dropping just enough of them to fit the
+    // key in 40 bits saves one 8-bit radix pass at common resolutions;
+    // splats left tied keep index order (the sort is stable).
+    int end_bit = kTileShift + bit_width((unsigned)num_tiles);
+    int begin_bit = end_bit > kSortBits ? min(end_bit - kSortBits, kMaxDroppedDepthBits) : 0;
     size_t sort_bytes = 0;
-    SR_CUDA(cub::DeviceRadixSort::SortPairs(nullptr, sort_bytes, kb, vb, (int)num_pairs, 0,
+    SR_CUDA(cub::DeviceRadixSort::SortPairs(nullptr, sort_bytes, kb, vb, (int)num_pairs, begin_bit,
                                             end_bit, stream));
     void* sort_temp = scratch.get<char>(sort_bytes);
     SR_ALLOC(scratch);
-    SR_CUDA(cub::DeviceRadixSort::SortPairs(sort_temp, sort_bytes, kb, vb, (int)num_pairs, 0,
+    SR_CUDA(cub::DeviceRadixSort::SortPairs(sort_temp, sort_bytes, kb, vb, (int)num_pairs, begin_bit,
                                             end_bit, stream));
     SR_CUDA(launch_ranges(kb.Current(), num_pairs, ranges, stream));
     sorted_vals = vb.Current();

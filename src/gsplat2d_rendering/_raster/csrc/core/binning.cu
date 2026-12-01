@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Splat-tile pair emission and per-tile ranges over the sorted pairs. The
-// key is (tile_id << 32) | float_bits(p.z), so one radix sort orders pairs
+// key is (tile_id << kTileShift) | float_bits(p.z), so one radix sort orders pairs
 // by tile, then front to back within a tile.
 #include "preprocess.cuh"
 
@@ -17,8 +17,8 @@ __global__ void emit_kernel(SplatRecords rec, const long long* ends, int n, int 
   long long k = ends[i] - cnt;
   unsigned long long z = rec.zkey[i];
   ExactConic e = load_conic(rec.conic, i);
-  for_each_tile(rec.rect[i], e, width, [&](int tx, int ty) {
-    keys[k] = ((unsigned long long)(ty * tiles_x + tx) << 32) | z;
+  for_each_tile(tile_rect(rec.box[i]), e, width, [&](int tx, int ty) {
+    keys[k] = ((unsigned long long)(ty * tiles_x + tx) << kTileShift) | z;
     vals[k] = (uint32_t)i;
     ++k;
   });
@@ -27,9 +27,9 @@ __global__ void emit_kernel(SplatRecords rec, const long long* ends, int n, int 
 __global__ void ranges_kernel(const unsigned long long* keys, long long num_pairs, uint2* ranges) {
   long long k = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (k >= num_pairs) return;
-  uint32_t tile = (uint32_t)(keys[k] >> 32);
-  if (k == 0 || (uint32_t)(keys[k - 1] >> 32) != tile) ranges[tile].x = (uint32_t)k;
-  if (k == num_pairs - 1 || (uint32_t)(keys[k + 1] >> 32) != tile) ranges[tile].y = (uint32_t)(k + 1);
+  uint32_t tile = (uint32_t)(keys[k] >> kTileShift);
+  if (k == 0 || (uint32_t)(keys[k - 1] >> kTileShift) != tile) ranges[tile].x = (uint32_t)k;
+  if (k == num_pairs - 1 || (uint32_t)(keys[k + 1] >> kTileShift) != tile) ranges[tile].y = (uint32_t)(k + 1);
 }
 
 }  // namespace

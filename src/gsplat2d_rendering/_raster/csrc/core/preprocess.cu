@@ -169,15 +169,15 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   int ix0 = (int)fmaxf(ceilf(x_lo), 0.f), ix1 = (int)fminf(floorf(x_hi), (float)(W_px - 1));
   int iy0 = (int)fmaxf(ceilf(y_lo), 0.f), iy1 = (int)fminf(floorf(y_hi), (float)(H_px - 1));
   if (ix0 > ix1 || iy0 > iy1) return;
-  int4 rect = make_int4(ix0 / kTile, iy0 / kTile, ix1 / kTile, iy1 / kTile);
+  int4 box = make_int4(ix0, iy0, ix1, iy1), rect = tile_rect(box);
 
   out.rec[4 * i + 0] = make_float4(au.x, au.y, au.z, dot(p, au));
   out.rec[4 * i + 1] = make_float4(av.x, av.y, av.z, dot(p, av));
   out.rec[4 * i + 2] = make_float4(n.x, n.y, n.z, c);
-  out.rec[4 * i + 3] = make_float4(rgb.x, rgb.y, rgb.z, o);
+  out.rec[4 * i + 3] = make_float4(rgb.x, rgb.y, rgb.z, logf(o));
   if (opt.lowpass) out.blob[i] = make_float4(cx_px, cy_px, p.z, 0.f);
   out.zkey[i] = __float_as_uint(p.z);
-  out.rect[i] = rect;
+  out.box[i] = box;
 
   ExactConic ec;
   ec.valid = false;

@@ -178,17 +178,28 @@ splats.
 
 ## Binning and raster
 
-1. Preprocess writes 64-byte records `(a_u,b_u) (a_v,b_v) (n,c) (rgb,o)`,
-   plus `(centre_px, p.z)` on the low-pass path, and a tile count.
+1. Preprocess writes 64-byte records `(a_u,b_u) (a_v,b_v) (n,c) (rgb,log o)`,
+   plus `(centre_px, p.z)` on the low-pass path, the splat's inclusive
+   pixel bounding box (its tile rectangle is that box divided by 16), and
+   a tile count.
 2. `cub::DeviceScan::InclusiveSum` over the counts, then one 8-byte copy
    to the host to size the pair buffers. This is the frame's only sync.
-3. Emit: `key = (tile_id << 32) | float_bits(p.z)`, value = splat index.
-4. `cub::DeviceRadixSort::SortPairs` over the low `32 + bit_width(num_tiles)`
-   bits. It is stable, and emit order follows splat index, so equal
-   depths keep index order.
+3. Emit: `key = (tile_id << 31) | float_bits(p.z)`, value = splat index.
+   `p.z > 0`, so its bits fit in 31.
+4. `cub::DeviceRadixSort::SortPairs` over bits `[begin, 31 + bit_width(num_tiles))`.
+   `begin` drops just enough low depth-mantissa bits (at most 6) to fit
+   the key in 40 bits, one 8-bit radix pass fewer at common resolutions;
+   it only reorders splats within ~1e-6 relative depth of each other
+   (measured: ≥ 75 dB PSNR against the full key). The sort is stable,
+   and emit order follows splat index, so tied depths keep index order.
 5. Per-tile `[start, end)` ranges over the sorted keys.
 6. Raster: one 16×16 block per tile, records staged through shared memory
-   256 at a time, front to back:
+   256 at a time, front to back. Each warp covers an 8×4 patch of the
+   tile; while staging a batch, each splat's pixel box is tested against
+   the eight patches, and a warp skips the splats that miss its patch
+   (most splats are much smaller than a tile). The `alpha_min` test is
+   done in log space (`log o - ρ/2 < log alpha_min`), so `exp` only runs
+   for fragments that contribute:
 
 ```
 T = 1

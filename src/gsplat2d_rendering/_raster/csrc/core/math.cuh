@@ -81,13 +81,13 @@ __device__ __forceinline__ Vec3 eval_sh(int degree, Vec3 dir, Coef coef) {
 }
 
 // Per-splat data the raster stage reads: 4 float4 = 64 bytes.
-//   r0 = (a_u, b_u), r1 = (a_v, b_v), r2 = (n, c), r3 = (rgb, opacity)
+//   r0 = (a_u, b_u), r1 = (a_v, b_v), r2 = (n, c), r3 = (rgb, log opacity)
 // plus, only on the low-pass path, (centre_px.x, centre_px.y, p.z, 0).
 struct SplatRecords {
   float4* rec;     // [4N]
   float4* blob;    // [N], low-pass only
   uint32_t* zkey;  // [N] float bits of p.z (positive, so bits sort like values)
-  int4* rect;      // [N] inclusive tile rectangle
+  int4* box;       // [N] inclusive pixel bounding box; tiles via tile_rect
   float* conic;    // [8N] centred ellipse for exact tiles, see preprocess.cuh
   long long* count;  // [N] tiles touched
 };

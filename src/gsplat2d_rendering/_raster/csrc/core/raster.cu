@@ -2,6 +2,8 @@
 //
 // Front-to-back compositing, one 16x16 block per tile, one thread per
 // pixel. Splat records are staged through shared memory in batches of 256.
+// Each warp covers an 8x4 patch of the tile, and skips the splats whose
+// pixel box misses its patch: most splats are much smaller than a tile.
 #include "preprocess.cuh"
 
 namespace surfel_raster {
@@ -13,9 +15,12 @@ __global__ void __launch_bounds__(kBlock)
                   SurfelOptions opt, SurfelOutputs out, int tiles_x) {
   __shared__ float4 s_rec[4 * kBlock];
   __shared__ float4 s_blob[LOWPASS ? kBlock : 1];
+  __shared__ uint8_t s_warps[kBlock];  // bit w: the splat's box touches warp w's patch
 
   int tid = threadIdx.y * kTile + threadIdx.x;
-  int px = blockIdx.x * kTile + threadIdx.x, py = blockIdx.y * kTile + threadIdx.y;
+  int warp = tid >> 5, lane = tid & 31;
+  int ox = blockIdx.x * kTile, oy = blockIdx.y * kTile;
+  int px = ox + (warp & 1) * 8 + (lane & 7), py = oy + (warp >> 1) * 4 + (lane >> 3);
   bool inside = px < cam.width && py < cam.height;
   float fx_px = px + 0.5f, fy_px = py + 0.5f;
   Vec3 d = v3((fx_px - cam.cx) / cam.fx, (fy_px - cam.cy) / cam.fy, 1.f);
@@ -27,6 +32,7 @@ __global__ void __launch_bounds__(kBlock)
   float nx = 0.f, ny = 0.f, nz = 0.f, zmed = 0.f;
   bool done = !inside;
   const float rho_max = opt.max_sigma > 0.f ? opt.max_sigma * opt.max_sigma : INFINITY;
+  const float log_alpha_min = logf(opt.alpha_min);
 
   for (int base = 0; base < todo; base += kBlock) {
     if (__syncthreads_count(done) == kBlock) break;
@@ -35,10 +41,18 @@ __global__ void __launch_bounds__(kBlock)
       uint32_t s = vals[range.x + k];
       for (int r = 0; r < 4; ++r) s_rec[4 * tid + r] = rec.rec[4 * s + r];
       if (LOWPASS) s_blob[tid] = rec.blob[s];
+      int4 b = rec.box[s];
+      unsigned bits = 0;
+      for (int w = 0; w < kBlock / 32; ++w) {
+        int x0 = ox + (w & 1) * 8, y0 = oy + (w >> 1) * 4;
+        if (b.x <= x0 + 7 && b.z >= x0 && b.y <= y0 + 3 && b.w >= y0) bits |= 1u << w;
+      }
+      s_warps[tid] = (uint8_t)bits;
     }
     __syncthreads();
     int batch = min(kBlock, todo - base);
     for (int j = 0; j < batch && !done; ++j) {
+      if (!((s_warps[j] >> warp) & 1)) continue;
       float4 qu = s_rec[4 * j], qv = s_rec[4 * j + 1], qn = s_rec[4 * j + 2], qc = s_rec[4 * j + 3];
       float den = d.x * qn.x + d.y * qn.y + d.z * qn.z;
       float rho = INFINITY, tau = 0.f;
@@ -60,8 +74,11 @@ __global__ void __launch_bounds__(kBlock)
         }
       }
       if (!(rho <= rho_max)) continue;
-      float alpha = fminf(opt.alpha_max, qc.w * expf(-0.5f * rho));
-      if (alpha < opt.alpha_min) continue;
+      // qc.w is log(opacity): most pixels a splat is binned to are outside
+      // its alpha_min contour, and this rejects them before the exp.
+      float log_alpha = qc.w - 0.5f * rho;
+      if (!(log_alpha >= log_alpha_min)) continue;
+      float alpha = fminf(opt.alpha_max, __expf(log_alpha));
       float t_next = T * (1.f - alpha);
       if (t_next < opt.t_min) {
         done = true;
