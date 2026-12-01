@@ -48,6 +48,28 @@ def visible_leaf_mask_torch(node_aabbs: torch.Tensor, full_proj_transform: torch
     return (dots >= 0).all(dim=0)
 
 
+# Reach of a splat in standard deviations: o * exp(-rho/2) >= 1/255 needs
+# rho <= 2 ln(255 o) <= 2 ln 255, the rasterizer's default alpha_min cutoff.
+SPLAT_REACH_SIGMAS = 3.33
+
+
+def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
+                     log_scales: torch.Tensor) -> torch.Tensor:
+    """Leaf AABBs grown by how far their splats can draw: SPLAT_REACH_SIGMAS
+    times each leaf's largest scale. An octree bounds splat *centres*, and
+    a large splat centred just outside the frustum still draws inside it
+    (measured on a real 7.2M-splat model: splats culled by centre-only
+    boxes covered 35% of the image). Same rule as the far plane: culling
+    something the rasterizer would draw is a correctness bug. Rows must be
+    in leaf-contiguous order (GaussianModel.reorder_); computed once per
+    model, not per frame."""
+    lengths = (node_offsets[1:] - node_offsets[:-1]).to(torch.int64)
+    largest = log_scales.float().amax(dim=1).exp()
+    reach = torch.segment_reduce(largest, "max", lengths=lengths, unsafe=True, initial=0.0)
+    pad = (SPLAT_REACH_SIGMAS * reach.clamp_min(0.0)).to(node_aabbs.dtype).unsqueeze(1)
+    return torch.cat([node_aabbs[:, :3] - pad, node_aabbs[:, 3:] + pad], dim=1)
+
+
 def visible_point_mask_exact_torch(
     xyz: torch.Tensor, full_proj_transform: torch.Tensor, margin: float = 0.0,
 ) -> torch.Tensor:

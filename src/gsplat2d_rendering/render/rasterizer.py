@@ -18,7 +18,7 @@ import torch
 from gsplat2d_rendering._log import info, verbose
 from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
-from gsplat2d_rendering.culling import Octree, visible_leaf_mask_torch
+from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs, visible_leaf_mask_torch
 from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.render.candidate_filters import Bounds, apply_candidate_filters
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
@@ -122,9 +122,16 @@ class SplatRenderer:
         self._has_octree = culling_enabled and octree is not None
         self._node_aabbs_gpu = None
         self._node_offsets_gpu = None
+        self._cull_aabbs_gpu = None
         if self._has_octree:
+            if int(octree.node_offsets[-1]) != model.num_points:
+                raise ValueError(f"octree covers {int(octree.node_offsets[-1]):,} splats, "
+                                 f"model has {model.num_points:,}")
             self._node_aabbs_gpu = torch.from_numpy(octree.node_aabbs).to(device)
             self._node_offsets_gpu = torch.from_numpy(octree.node_offsets).to(device)
+            # Culling tests where splats can draw, not just their centres.
+            self._cull_aabbs_gpu = leaf_reach_aabbs(
+                self._node_aabbs_gpu, self._node_offsets_gpu, model.raw_scaling)
 
         self._proxy_xyz_gpu = None
         self._proxies_raw = None
@@ -236,7 +243,7 @@ class SplatRenderer:
 
         leaf_vis = None
         if self._has_octree:
-            leaf_vis = visible_leaf_mask_torch(self._node_aabbs_gpu, camera.full_proj_transform)
+            leaf_vis = visible_leaf_mask_torch(self._cull_aabbs_gpu, camera.full_proj_transform)
         lap("cull")
 
         leaf_fine, leaf_coarse = lod_split(
