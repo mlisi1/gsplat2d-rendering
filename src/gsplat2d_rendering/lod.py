@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Two-level octree LOD: precomputes one merged 'proxy' Gaussian per leaf
-at index-build time, swapped in for a whole leaf's individual splats when
-the leaf's projected screen size is small (see render/rasterizer.py's
-leaf_fine/leaf_coarse split). Split out from culling/ because proxy
+"""Per-leaf proxy Gaussians: one merged 'proxy' per octree leaf,
+precomputed at index-build time, for a caller that swaps them in for a
+whole leaf's splats (its own LOD; gs_sensors' lidar does). This library's
+renderer no longer does: measured, one proxy per leaf was too lossy and
+the swap slower than plain culling. Split out from culling/ because proxy
 construction (moment-matching, quaternion math) is a distinct concern from
 octree building/frustum culling and only touches Octree's proxy_* fields,
 not its spatial-partitioning core.

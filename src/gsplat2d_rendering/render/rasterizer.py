@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""SplatRenderer: per-frame culling/LOD/filtering on top of the library's
+"""SplatRenderer: per-frame culling/filtering on top of the library's
 own surfel rasterizer (gsplat2d_rendering._raster). The kernel takes raw
 splat attributes and does activation and SH evaluation itself, so this
 layer only selects and gathers raw tensors. Normal and median-depth outputs
 are computed only when asked for (`with_extras`, or `depth_ratio > 0`).
 
-See lod_blend.py for the leaf-level LOD selection / coarse-leaf proxies,
+See leaf_gather.py for leaf culling and how rows reach the kernel,
 candidate_filters.py for the sparsity/crop-box/opacity narrow-phase
 filters, and display_modes.py for the point/disk render modes.
 """
@@ -24,7 +24,6 @@ from gsplat2d_rendering.render.candidate_filters import Bounds
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
 from gsplat2d_rendering.render.extras import extract_depth_and_extras
 from gsplat2d_rendering.render.leaf_gather import leaf_cull_boxes, select_rows, visible_leaves
-from gsplat2d_rendering.render.lod_blend import lod_split, raw_proxy_fields
 from gsplat2d_rendering.render.profiling import Profiler
 
 # Field order for the raw-tensor tuples passed around render() -- matches
@@ -62,14 +61,13 @@ class SplatRenderer:
 
     Culling and the candidate filters produce an index of surviving model
     rows (render/leaf_gather.py), which the kernel reads in place. Only
-    LOD proxies and the point/disk display modes, which render modified
-    attributes, gather copies of those rows first."""
+    the point/disk display modes, which render modified attributes,
+    gather copies of those rows first."""
 
     def __init__(self, model: GaussianModel, device: str = "cuda",
                  octree: Octree | None = None, culling_enabled: bool = True,
                  culling_narrow_phase: bool = False, culling_margin: float = 0.0,
                  screen_size_culling: bool = False, screen_size_min_pixels: float = 1.0,
-                 octree_lod: bool = False, lod_leaf_pixel_threshold: float = 16.0,
                  with_extras: bool = False, exact_tiles: bool = False,
                  max_sigma: float = 0.0, near_crossing: bool = False,
                  fast_sort: bool = False, verbose_log: bool = False):
@@ -81,8 +79,6 @@ class SplatRenderer:
         self.culling_margin = culling_margin
         self.screen_size_culling = screen_size_culling
         self.screen_size_min_pixels = screen_size_min_pixels
-        self.octree_lod = octree_lod
-        self.lod_leaf_pixel_threshold = lod_leaf_pixel_threshold
         # Off by default: normals and median depth cost kernel work, and
         # attaching them to RenderOutput keeps them alive on GPU and, for
         # Renderer callers, pays a real per-frame CPU copy -- a cost most
@@ -136,23 +132,6 @@ class SplatRenderer:
             self._cull_aabbs_gpu, self._opaque_aabbs_gpu = leaf_cull_boxes(
                 self._node_aabbs_gpu, self._node_offsets_gpu, model)
 
-        self._proxy_xyz_gpu = None
-        self._proxies_raw = None
-        self._leaf_center_gpu = None
-        self._leaf_radius_gpu = None
-        if self._has_octree and octree_lod and octree.has_lod:
-            gpu = lambda a: torch.from_numpy(a).to(device)
-            self._proxy_xyz_gpu = gpu(octree.proxy_xyz)
-            self._proxies_raw = raw_proxy_fields(
-                self._proxy_xyz_gpu, gpu(octree.proxy_opacity), gpu(octree.proxy_scale),
-                gpu(octree.proxy_rotation), gpu(octree.proxy_features_dc),
-                sh_rest=model.features_rest.shape[1], dtype=model.raw_opacity.dtype,
-            )
-            self._leaf_center_gpu = (self._node_aabbs_gpu[:, :3] + self._node_aabbs_gpu[:, 3:]) * 0.5
-            self._leaf_radius_gpu = (
-                (self._node_aabbs_gpu[:, 3:] - self._node_aabbs_gpu[:, :3]) * 0.5
-            ).amax(dim=-1, keepdim=True)
-
         # verbose_log routes these startup-summary lines through verbose()
         # instead of info(): constructing one SplatRenderer for a model load
         # is a rare, notable event worth NORMAL visibility, but a caller
@@ -169,12 +148,6 @@ class SplatRenderer:
             log_fn(__name__, "Culling disabled: culling_enabled=False")
         else:
             log_fn(__name__, "Culling disabled: no octree provided")
-        if octree_lod:
-            if self._proxy_xyz_gpu is not None:
-                verbose(__name__, f"LOD enabled: {len(octree.node_aabbs):,} leaf proxies "
-                        f"(pixel threshold {lod_leaf_pixel_threshold})")
-            else:
-                verbose(__name__, "LOD requested but unavailable (no octree, or octree has no proxies)")
 
     @property
     def background(self) -> tuple[float, float, float]:
@@ -232,7 +205,7 @@ class SplatRenderer:
         expected-depth-only, this library's original behavior).
         `render_camera`: optional second camera to project/rasterize from,
         decoupled from `camera` -- which always drives selection (octree
-        cull, LOD, candidate filters) -- while `render_camera` (defaulting
+        cull, candidate filters) -- while `render_camera` (defaulting
         to `camera` when omitted) supplies the rasterizer's pose,
         intrinsics, resolution and the SH view direction. Lets a caller render
         the splat set one camera would select from a different camera's
@@ -252,15 +225,9 @@ class SplatRenderer:
                                       point_size=point_size)
         lap("cull")
 
-        leaf_fine, leaf_coarse = lod_split(
-            leaf_vis, camera, self._proxy_xyz_gpu, self._leaf_center_gpu, self._leaf_radius_gpu,
-            self.lod_leaf_pixel_threshold,
-        ) if self.octree_lod else (leaf_vis, None)
-        lap("lod_select")
-
         sel = select_rows(
-            model, leaf_fine, leaf_coarse, self._node_offsets_gpu, self._leaf_lengths_gpu,
-            self._proxies_raw, camera, lap, render_mode=render_mode,
+            model, leaf_vis, self._node_offsets_gpu, self._leaf_lengths_gpu,
+            camera, lap, render_mode=render_mode,
             narrow_phase=self.culling_narrow_phase, margin=self.culling_margin,
             screen_size=self.screen_size_culling, min_pixel_radius=self.screen_size_min_pixels,
             sparsity=sparsity, bounds=bounds, min_opacity=min_opacity, lowpass=model.surfel_lowpass,

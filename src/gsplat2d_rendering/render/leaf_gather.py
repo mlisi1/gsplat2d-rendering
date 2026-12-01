@@ -5,7 +5,7 @@ Plain leaf culling passes the visible leaves as row ranges
 (`rasterize(..., row_ranges=)`): the kernel packs their rows itself, with
 no per-frame index. Candidate filters need a row index, which they narrow
 (`rasterize(..., index=)`). Either way the kernel reads rows in place;
-only LOD proxies and point/disk modes, which render modified attributes,
+only the point/disk modes, which render modified attributes,
 gather copies. A gathered copy of every visible splat (~230 bytes each at
 SH degree 3) used to cost about as much as rendering them.
 
@@ -30,7 +30,6 @@ from gsplat2d_rendering.culling.frustum import (
     visible_leaf_mask_torch,
 )
 from gsplat2d_rendering.render.candidate_filters import apply_candidate_filters
-from gsplat2d_rendering.render.lod_blend import append_proxies
 
 
 def leaf_cull_boxes(node_aabbs: torch.Tensor, node_offsets: torch.Tensor, model):
@@ -84,28 +83,28 @@ class Selection:
     count: tuple | None                   # (_async_count result) when row_ranges is set
 
 
-def select_rows(model, leaf_fine, leaf_coarse, node_offsets, leaf_lengths, proxies, camera,
+def select_rows(model, leaf_vis, node_offsets, leaf_lengths, camera,
                 lap: Callable[[str], None], *, render_mode: str, **filters) -> Selection:
-    """`filters`: apply_candidate_filters' keyword options."""
+    """`leaf_vis`: visible leaves, or None without culling. `filters`:
+    apply_candidate_filters' keyword options."""
     fields = (model.xyz, model.raw_opacity, model.raw_scaling,
               model.raw_rotation, model.features_dc, model.features_rest)
     if render_mode != "gaussian":
         # Their reach tests use the trained scale and opacity, which these
         # modes override.
         filters = {**filters, "narrow_phase": False, "screen_size": False}
-    coarse = leaf_coarse is not None and bool(leaf_coarse.any())
     filtered = (filters["sparsity"] > 1 or filters["bounds"] is not None
                 or filters["min_opacity"] > 0.0 or (
-                    leaf_fine is not None and (filters["narrow_phase"] or filters["screen_size"])))
-    if leaf_fine is not None and not (filtered or coarse or render_mode != "gaussian"):
-        return Selection(fields, None, (node_offsets, leaf_fine), _async_count(leaf_lengths, leaf_fine))
+                    leaf_vis is not None and (filters["narrow_phase"] or filters["screen_size"])))
+    if leaf_vis is not None and not (filtered or render_mode != "gaussian"):
+        return Selection(fields, None, (node_offsets, leaf_vis), _async_count(leaf_lengths, leaf_vis))
 
-    index = leaf_row_index(node_offsets, leaf_fine) if leaf_fine is not None else None
-    index = apply_candidate_filters(fields, index, camera, has_leaf_gather=leaf_fine is not None,
+    index = leaf_row_index(node_offsets, leaf_vis) if leaf_vis is not None else None
+    index = apply_candidate_filters(fields, index, camera, has_leaf_gather=leaf_vis is not None,
                                     lap=lap, **filters)
-    if coarse or render_mode != "gaussian":
+    if render_mode != "gaussian":
         raw = fields if index is None else tuple(f[index] for f in fields)
-        return Selection(append_proxies(leaf_coarse, raw, proxies), None, None, None)
+        return Selection(raw, None, None, None)
     return Selection(fields, index, None, None)
 
 

@@ -2,7 +2,7 @@
 """Every SplatRenderer/Renderer path against brute force, bit for bit.
 
 Culling hands the kernel visible leaves as row ranges, the candidate
-filters a row index, LOD and the point/disk modes a gathered copy. All of
+filters a row index, the point/disk modes a gathered copy. All of
 them must draw exactly what brute force draws, where they select the
 same splats: culling may only drop splats the kernel would not draw."""
 from __future__ import annotations
@@ -20,9 +20,7 @@ if not torch.cuda.is_available():
 import gsplat2d_rendering as gs2d  # noqa: E402
 from gsplat2d_rendering import _log  # noqa: E402
 from gsplat2d_rendering._raster import rasterize  # noqa: E402
-from gsplat2d_rendering.lod import build_leaf_proxies  # noqa: E402
 from gsplat2d_rendering.render.leaf_gather import visible_leaves  # noqa: E402
-from gsplat2d_rendering.render.lod_blend import lod_split  # noqa: E402
 from gsplat2d_rendering.render.rasterizer import SplatRenderer  # noqa: E402
 
 N, SH = 6000, 2
@@ -46,25 +44,19 @@ def _model(dtype=torch.float32) -> gs2d.GaussianModel:
                               active_sh_degree=SH)
 
 
-def _octree(model: gs2d.GaussianModel, lod: bool = False) -> gs2d.Octree:
+def _octree(model: gs2d.GaussianModel) -> gs2d.Octree:
     """Builds the octree and reorders `model` into its leaf order."""
     xyz = model.xyz.float().cpu().numpy()
     octree = gs2d.build_octree(xyz, leaf_max=48)
-    if lod:
-        np_ = lambda t: t.float().cpu().numpy()
-        (octree.proxy_xyz, octree.proxy_scale, octree.proxy_rotation, octree.proxy_opacity,
-         octree.proxy_features_dc) = build_leaf_proxies(
-            octree, xyz, np_(model.get_opacity), np_(model.get_scaling),
-            np_(model.get_rotation), np_(model.features_dc))
     model.reorder_(torch.from_numpy(octree.flat_indices).cuda())
     return octree
 
 
 @pytest.fixture(scope="module")
 def scene():
-    """(model in leaf order, its octree with LOD proxies)."""
+    """(model in leaf order, its octree)."""
     model = _model()
-    return model, _octree(model, lod=True)
+    return model, _octree(model)
 
 
 def _leaves(r: SplatRenderer, cam) -> torch.Tensor:
@@ -234,34 +226,6 @@ def test_display_modes_culled_match_brute_force(scene, mode, point_size):
         culled = _render(SplatRenderer(model, octree=octree), c, render_mode=mode,
                          point_size=point_size)
         assert_same(brute, culled)
-
-
-def test_lod_thresholds(scene):
-    model, octree = scene
-    c = CAMS[0]
-    culled = _render(SplatRenderer(model, octree=octree), c)
-    # Threshold 0: every visible leaf is fine, nothing changes.
-    all_fine = _render(SplatRenderer(model, octree=octree, octree_lod=True,
-                                     lod_leaf_pixel_threshold=0.0), c)
-    assert_same(culled, all_fine)
-
-    # A mixed split: fine leaves' rows, then coarse leaves' proxies.
-    r = SplatRenderer(model, octree=octree, octree_lod=True, lod_leaf_pixel_threshold=20.0)
-    out = _render(r, c)
-    vis = _leaves(r, c)
-    fine, coarse = lod_split(vis, c, r._proxy_xyz_gpu, r._leaf_center_gpu, r._leaf_radius_gpu, 20.0)
-    assert fine.any() and coarse.any()
-    offsets = octree.node_offsets
-    rows = np.concatenate([np.arange(offsets[j], offsets[j + 1])
-                           for j in np.flatnonzero(fine.cpu().numpy())])
-    xyz, op, ls, rot, dc, rest = r._proxies_raw
-    pick = torch.nonzero(coarse, as_tuple=True)[0]
-    proxies = (xyz[pick], rot[pick], ls[pick], op[pick], dc[pick], rest[pick])
-    fields = tuple(torch.cat([f, p]) for f, p in zip(_raw(model, torch.from_numpy(rows).cuda()),
-                                                     proxies))
-    ref = _rasterize(fields, c)
-    assert torch.equal(out.rgb, ref.rgb) and torch.equal(out.depth, ref.depth)
-    assert out.num_rendered == len(rows) + len(pick)
 
 
 def test_fp16_culled_matches_brute_force():

@@ -2,8 +2,8 @@
 
 General-purpose rendering for trained **2D Gaussian Splatting** (surfel) models:
 load a PLY, render it from any camera pose, and keep it fast at splat counts
-that would otherwise choke a laptop GPU — via octree frustum culling, a
-two-level LOD, and in-memory fp16/SH compression.
+that would otherwise choke a laptop GPU — via octree frustum culling,
+chunk streaming, and in-memory fp16/SH compression.
 
 This library owns the "pose in, image out" rendering core shared across
 several unrelated projects (viewers, robot sensor simulators, offline
@@ -126,13 +126,6 @@ universally correct:
   never copied, and culled renders are bit-identical to brute force. It
   pays on large scenes (~10% at 7M splats); on 1M-splat models it costs
   ~0.1 ms more than brute force.
-- **Two-level LOD** [STILL NOT FULLY SUPPORTED](`octree_lod=True`, built via `compute_lod=True` in
-  `load_or_build_octree`): leaves whose projected screen size falls below
-  `lod_leaf_pixel_threshold` render as one precomputed, moment-matched
-  "proxy" Gaussian instead of their full splat set. Measured, it is not
-  worth using yet: slower than plain culling on every scene tried (a
-  coarse leaf forces a copy of every visible splat, 2.5-8 ms), and lossy
-  (threshold 16: 31-49 dB; 32: 22-36 dB).
 - **In-memory compression** (`compression_level=0..3` in
   `load_gaussian_model`). Level 1 stores everything as fp16: half the
   VRAM (232 to 116 bytes per splat at SH degree 3) and slightly faster
@@ -236,7 +229,7 @@ Key ideas, each documented in depth in its own module:
 
 ### Profiling
 
-Per-stage timings (cull, LOD select, gather, SH eval, rasterize, depth
+Per-stage timings (cull, gather, SH eval, rasterize, depth
 extract, CPU copy) are off by default — measuring them forces a
 `torch.cuda.synchronize()` per stage, which is real overhead the hot path
 shouldn't pay just to have profiling available. Turn it on/off and pull
@@ -270,12 +263,12 @@ src/gsplat2d_rendering/
 │   ├── octree.py          Octree: build / save / load
 │   ├── frustum.py         GPU-native frustum + screen-size visibility tests
 │   └── cache.py           On-disk octree index cache wrapper
-├── lod.py                 Two-level LOD: per-leaf moment-matched proxy splats
+├── lod.py                 Per-leaf moment-matched proxy splats (for a caller's own LOD)
 ├── _raster/                The surfel rasterizer: CUDA core (no torch) + torch binding
 │                           (math and provenance: docs/rasterizer.md)
 ├── render/
-│   ├── rasterizer.py       SplatRenderer: culling/LOD/filters around the rasterizer
-│   ├── lod_blend.py        Leaf LOD selection + coarse-leaf proxies
+│   ├── rasterizer.py       SplatRenderer: culling/filters around the rasterizer
+│   ├── leaf_gather.py      Visible leaves and how their rows reach the kernel
 │   └── pipeline.py         Renderer: Camera in, RGB/depth numpy arrays out
 └── streaming/              Load-time chunk streaming for scenes too large to load whole
     ├── manager.py           ChunkManager: the public entry point, composes the below
@@ -287,8 +280,9 @@ src/gsplat2d_rendering/
 ```
 
 Each file stays focused on one concern; when one starts covering two, split
-it rather than letting it grow (see `render/lod_blend.py`, split out of
-`render/rasterizer.py` for exactly this reason).
+it rather than letting it grow (see `render/leaf_gather.py` and
+`render/candidate_filters.py`, split out of `render/rasterizer.py` for
+exactly this reason).
 
 ## Design history
 

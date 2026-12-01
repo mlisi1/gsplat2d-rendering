@@ -30,10 +30,8 @@ class Octree:
     node_offsets: np.ndarray   # [L+1] int64, into flat_indices
     flat_indices: np.ndarray   # [N] int64, permutation of point indices, leaf-ordered
 
-    # Two-level LOD (lod.py's build_leaf_proxies): one merged "proxy"
-    # Gaussian per leaf, precomputed at index-build time, swapped in for a
-    # whole leaf's individual splats when the leaf's projected screen size
-    # is small (see render/rasterizer.py's leaf_fine/leaf_coarse split).
+    # Per-leaf proxies (lod.py's build_leaf_proxies): one merged "proxy"
+    # Gaussian per leaf, for a caller's own LOD (the renderer has none).
     # None unless the index was built with compute_lod enabled -- an older
     # cached index without these fields degrades gracefully to "LOD
     # unavailable", not an error.

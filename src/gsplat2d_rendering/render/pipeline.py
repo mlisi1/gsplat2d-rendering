@@ -53,7 +53,7 @@ def _to_host(tensors: list) -> list:
 
 
 class Renderer:
-    """One instance per loaded model. Holds the model + culling/LOD
+    """One instance per loaded model. Holds the model + culling
     configuration; `render()` is the per-frame entry point, taking an
     already-built `Camera` (see camera.py)."""
 
@@ -61,8 +61,7 @@ class Renderer:
                  with_depth: bool = True, octree: Octree | None = None,
                  culling_enabled: bool = True, culling_narrow_phase: bool = False,
                  culling_margin: float = 0.0, screen_size_culling: bool = False,
-                 screen_size_min_pixels: float = 1.0, octree_lod: bool = False,
-                 lod_leaf_pixel_threshold: float = 16.0, with_extras: bool = False,
+                 screen_size_min_pixels: float = 1.0, with_extras: bool = False,
                  exact_tiles: bool = False, max_sigma: float = 0.0,
                  near_crossing: bool = False, fast_sort: bool = False):
         self.device = device
@@ -71,8 +70,7 @@ class Renderer:
             model, device=device, octree=octree, culling_enabled=culling_enabled,
             culling_narrow_phase=culling_narrow_phase,
             culling_margin=culling_margin, screen_size_culling=screen_size_culling,
-            screen_size_min_pixels=screen_size_min_pixels, octree_lod=octree_lod,
-            lod_leaf_pixel_threshold=lod_leaf_pixel_threshold, with_extras=with_extras,
+            screen_size_min_pixels=screen_size_min_pixels, with_extras=with_extras,
             exact_tiles=exact_tiles, max_sigma=max_sigma, near_crossing=near_crossing,
             fast_sort=fast_sort)
 

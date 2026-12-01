@@ -66,22 +66,10 @@ def load(args, load_kw):
 
 
 def attach_octree(args, model, spec: dict):
-    """`spec`: {"leaf_max": N, "lod": bool}. Without LOD the octree comes
-    from the on-disk cache (one file per leaf size); with LOD it is built
-    in memory, to keep proxies out of a cache other tools share."""
-    xyz = model.xyz.float().cpu().numpy()
-    leaf_max, lod = spec.get("leaf_max", 5000), spec.get("lod", False)
-    if not lod:
-        octree = gs2d.load_or_build_octree(args.ply, xyz, leaf_max=leaf_max, build_index=True)
-    else:
-        octree = gs2d.build_octree(xyz, leaf_max=leaf_max)
-        if lod:
-            from gsplat2d_rendering.lod import build_leaf_proxies
-            np_ = lambda t: t.float().cpu().numpy()
-            (octree.proxy_xyz, octree.proxy_scale, octree.proxy_rotation, octree.proxy_opacity,
-             octree.proxy_features_dc) = build_leaf_proxies(
-                octree, xyz, np_(model.get_opacity), np_(model.get_scaling),
-                np_(model.get_rotation), np_(model.features_dc))
+    """`spec`: {"leaf_max": N}; the octree comes from the on-disk cache
+    (one file per leaf size)."""
+    octree = gs2d.load_or_build_octree(args.ply, model.xyz.float().cpu().numpy(),
+                                       leaf_max=spec.get("leaf_max", 5000), build_index=True)
     model.reorder_(torch.from_numpy(octree.flat_indices).to("cuda"))
     return octree
 

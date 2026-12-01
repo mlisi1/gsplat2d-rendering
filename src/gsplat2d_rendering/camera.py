@@ -2,7 +2,7 @@
 """Camera pose + pinhole intrinsics. The rasterizer reads the host-side
 `w2c`/`fx`/`fy`/`cx`/`cy`/`campos` values directly (no GPU->host sync per
 frame). `world_view_transform`/`full_proj_transform` are kept for the
-culling code (culling/frustum.py, render/lod_blend.py) in the row-major,
+culling code (culling/frustum.py) in the row-major,
 transposed layout it was written against (`world_view_transform = w2c.T`,
 `full_proj_transform = (w2c @ P).T`); `P` includes the principal-point
 offset, so frustum culling agrees with the image when `cx != width/2`.
