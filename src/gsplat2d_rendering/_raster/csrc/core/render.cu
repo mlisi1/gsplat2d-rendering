@@ -40,6 +40,7 @@ bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOpt
                 const SurfelOutputs& out) {
   if (in.n < 0 || cam.width <= 0 || cam.height <= 0) return false;
   if (!in.index && in.rows != 0 && in.rows != in.n) return false;
+  if (in.range_visible && (!in.range_offsets || in.num_ranges <= 0 || in.index)) return false;
   if (in.n > 0 && (!in.means || !in.quats || !in.log_scales || !in.opacity_logits ||
                    !in.features_dc))
     return false;
@@ -74,6 +75,30 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   int num_tiles = tiles_x * tiles_y;
   int n = in.n;
 
+  // Range culling: pack the visible ranges' rows back to back, so every
+  // per-splat stage and buffer below is sized by the visible splats, not
+  // the whole model. Costs one small sync for the visible count.
+  long long* compact_starts = nullptr;
+  if (in.range_visible) {
+    int R = in.num_ranges;
+    compact_starts = scratch.get<long long>(R + 1);
+    long long* lengths = scratch.get<long long>(R);
+    SR_ALLOC(scratch);
+    SR_CUDA(cudaMemsetAsync(compact_starts, 0, sizeof(long long), stream));
+    SR_CUDA(launch_visible_lengths(in, lengths, stream));
+    size_t bytes = 0;
+    SR_CUDA(cub::DeviceScan::InclusiveSum(nullptr, bytes, lengths, compact_starts + 1, R, stream));
+    void* temp = scratch.get<char>(bytes);
+    SR_ALLOC(scratch);
+    SR_CUDA(cub::DeviceScan::InclusiveSum(temp, bytes, lengths, compact_starts + 1, R, stream));
+    long long visible = 0;
+    SR_CUDA(cudaMemcpyAsync(&visible, compact_starts + R, sizeof(long long),
+                            cudaMemcpyDeviceToHost, stream));
+    SR_CUDA(cudaStreamSynchronize(stream));
+    if (visible > n || visible < 0) return kErrInvalidArgument;
+    n = (int)visible;
+  }
+
   SplatRecords rec;
   rec.rec = scratch.get<float4>(4ull * n);
   rec.blob = opt.lowpass ? scratch.get<float4>(n) : nullptr;
@@ -85,7 +110,9 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
   uint2* ranges = scratch.get<uint2>(num_tiles);
   SR_ALLOC(scratch);
 
-  SR_CUDA(launch_preprocess(in, cam, opt, tiles_x, tiles_y, rec, stream));
+  SurfelInputs work = in;
+  work.n = n;
+  SR_CUDA(launch_preprocess(work, compact_starts, cam, opt, tiles_x, tiles_y, rec, stream));
 
   long long num_pairs = 0;
   if (n > 0) {

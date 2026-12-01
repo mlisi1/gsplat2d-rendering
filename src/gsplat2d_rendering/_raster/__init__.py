@@ -40,6 +40,7 @@ def rasterize(
     exact_tiles: bool = False, rgb8: bool = False, background=(0.0, 0.0, 0.0),
     alpha_min: float = 1.0 / 255.0, alpha_max: float = 0.99, t_min: float = 1e-4,
     max_sigma: float = 0.0, near_crossing: bool = False, index: torch.Tensor | None = None,
+    row_ranges: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> RasterOutput:
     """`w2c`: [3, 4] world-to-camera (x_cam = R x_world + t, OpenCV axes),
     any array-like; `campos`: world camera centre (SH view directions).
@@ -53,7 +54,10 @@ def rasterize(
     the near plane; off (default) culls them, which is faster and matches
     the previous renderer. `index`: render only these rows of the
     attribute tensors, in this order (e.g. the survivors of culling),
-    read in place rather than gathered into copies first."""
+    read in place rather than gathered into copies first. `row_ranges`:
+    `(offsets [R+1] int64, visible [R] bool)` over contiguous row ranges
+    (e.g. octree leaves); rows in ranges whose flag is False are skipped,
+    which culls with no per-frame index at all."""
     if _C is None:
         raise ImportError(
             "gsplat2d_rendering._raster._C is not built; run "
@@ -82,6 +86,7 @@ def rasterize(
         int(width), int(height), float(near_z), campos_l, bool(lowpass), bool(aux),
         bool(exact_tiles), bool(near_crossing), bool(rgb8), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma)],
         [float(b) for b in background], index,
+        *(row_ranges if row_ranges is not None else (None, None)),
     )
     return RasterOutput(rgb=rgb, depth=depth, alpha=alpha,
                         normal=normal if aux else None, median_depth=median if aux else None,

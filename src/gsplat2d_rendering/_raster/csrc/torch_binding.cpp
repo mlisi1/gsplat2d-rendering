@@ -48,7 +48,9 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
                                      bool want_rgb8,
                                      std::vector<double> thresholds,
                                      std::vector<double> background,
-                                     c10::optional<torch::Tensor> index) {
+                                     c10::optional<torch::Tensor> index,
+                                     c10::optional<torch::Tensor> range_offsets,
+                                     c10::optional<torch::Tensor> range_visible) {
   TORCH_CHECK(means.is_cuda(), "means must be a CUDA tensor");
   auto dev = means.device();
   c10::cuda::CUDAGuard guard(dev);
@@ -82,6 +84,20 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
     TORCH_CHECK(index->scalar_type() == torch::kInt32 && index->dim() == 1, "index must be int32 [M]");
     in.index = index->data_ptr<int32_t>();
     in.n = (int)index->numel();
+  }
+  if (range_visible.has_value() && range_visible->defined()) {
+    TORCH_CHECK(range_offsets.has_value() && range_offsets->defined(), "range_visible needs range_offsets");
+    check(*range_offsets, "range_offsets", dev);
+    check(*range_visible, "range_visible", dev);
+    TORCH_CHECK(range_offsets->scalar_type() == torch::kInt64 && range_offsets->dim() == 1,
+                "range_offsets must be int64 [R+1]");
+    TORCH_CHECK((range_visible->scalar_type() == torch::kBool ||
+                 range_visible->scalar_type() == torch::kUInt8) &&
+                    range_visible->dim() == 1 && range_visible->numel() + 1 == range_offsets->numel(),
+                "range_visible must be bool/uint8 [R], with range_offsets [R+1]");
+    in.num_ranges = (int)range_visible->numel();
+    in.range_offsets = reinterpret_cast<const long long*>(range_offsets->data_ptr<int64_t>());
+    in.range_visible = static_cast<const uint8_t*>(range_visible->data_ptr());
   }
   in.means = means.data_ptr();
   in.means_dtype = means.scalar_type() == torch::kFloat16 ? sr::DType::F16 : sr::DType::F32;

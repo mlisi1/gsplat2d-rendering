@@ -18,10 +18,16 @@ enum class DType : int { F32 = 0, F16 = 1 };
 // Attributes are [rows, ...] arrays. Without `index` the n = rows splats are
 // rendered in order; with it, splat i is row index[i] (a culled subset of
 // a larger model, read in place instead of gathered into a copy first).
+// `range_offsets`/`range_visible` describe contiguous row ranges (e.g.
+// octree leaves) and skip rows in hidden ranges: culling by range with no
+// per-frame index at all.
 struct SurfelInputs {
   int n = 0;                             // splats to render
   const int32_t* index = nullptr;        // [n] device rows, or null for rows 0..n-1
   long long rows = 0;                    // attribute rows; index entries outside are skipped
+  int num_ranges = 0;
+  const long long* range_offsets = nullptr;  // [num_ranges+1], ascending, from 0
+  const uint8_t* range_visible = nullptr;    // [num_ranges]; null: no range culling
   const void* means = nullptr;           // [rows,3] world
   DType means_dtype = DType::F32;        // float16 positions are read as stored
   const void* quats = nullptr;           // [rows,4] (w,x,y,z), unnormalized

@@ -20,11 +20,11 @@ from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
 from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs, visible_leaf_mask_torch
 from gsplat2d_rendering.model import GaussianModel
-from gsplat2d_rendering.render.candidate_filters import Bounds, apply_candidate_filters
+from gsplat2d_rendering.render.candidate_filters import Bounds
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
 from gsplat2d_rendering.render.extras import extract_depth_and_extras
-from gsplat2d_rendering.render.leaf_gather import leaf_row_index
-from gsplat2d_rendering.render.lod_blend import append_proxies, lod_split, raw_proxy_fields
+from gsplat2d_rendering.render.leaf_gather import select_rows
+from gsplat2d_rendering.render.lod_blend import lod_split, raw_proxy_fields
 from gsplat2d_rendering.render.profiling import Profiler
 
 # Field order for the raw-tensor tuples passed around render() -- matches
@@ -123,6 +123,7 @@ class SplatRenderer:
         self._node_aabbs_gpu = None
         self._node_offsets_gpu = None
         self._cull_aabbs_gpu = None
+        self._leaf_lengths_gpu = None
         if self._has_octree:
             if int(octree.node_offsets[-1]) != model.num_points:
                 raise ValueError(f"octree covers {int(octree.node_offsets[-1]):,} splats, "
@@ -130,6 +131,7 @@ class SplatRenderer:
             self._node_aabbs_gpu = torch.from_numpy(octree.node_aabbs).to(device)
             self._node_offsets_gpu = torch.from_numpy(octree.node_offsets).to(device)
             # Culling tests where splats can draw, not just their centres.
+            self._leaf_lengths_gpu = self._node_offsets_gpu[1:] - self._node_offsets_gpu[:-1]
             self._cull_aabbs_gpu = leaf_reach_aabbs(
                 self._node_aabbs_gpu, self._node_offsets_gpu, model.raw_scaling)
 
@@ -252,26 +254,17 @@ class SplatRenderer:
         ) if self.octree_lod else (leaf_vis, None)
         lap("lod_select")
 
-        fields = (model.xyz, model.raw_opacity, model.raw_scaling,
-                  model.raw_rotation, model.features_dc, model.features_rest)
-        index = (leaf_row_index(self._node_offsets_gpu, leaf_fine)
-                 if leaf_fine is not None else None)  # None: brute force, every row
-        index = apply_candidate_filters(
-            fields, index, camera, has_leaf_gather=leaf_fine is not None, lap=lap,
+        sel = select_rows(
+            model, leaf_fine, leaf_coarse, self._node_offsets_gpu, self._leaf_lengths_gpu,
+            self._proxies_raw, camera, lap, render_mode=render_mode,
             narrow_phase=self.culling_narrow_phase, margin=self.culling_margin,
             screen_size=self.screen_size_culling, min_pixel_radius=self.screen_size_min_pixels,
             sparsity=sparsity, bounds=bounds, min_opacity=min_opacity,
         )
-
-        coarse = leaf_coarse is not None and bool(leaf_coarse.any())
-        if coarse or render_mode != "gaussian":
-            raw = fields if index is None else tuple(f[index] for f in fields)
-            raw = append_proxies(leaf_coarse, raw, self._proxies_raw)
-            index = None
-        else:
-            raw = fields
+        raw, index, row_ranges, count = sel.raw, sel.index, sel.row_ranges, sel.count
         lap("gather")
-        self.last_visible_count = int(raw[_XYZ].shape[0] if index is None else index.shape[0])
+        if count is None:
+            self.last_visible_count = int(raw[_XYZ].shape[0] if index is None else index.shape[0])
 
         log_scales, opacity = apply_render_mode(render_mode, raw[_SCALING], raw[_OPACITY], point_size)
         lap("render_mode")
@@ -286,8 +279,12 @@ class SplatRenderer:
             campos=proj_camera.campos, near_z=proj_camera.znear,
             lowpass=model.surfel_lowpass, aux=aux, exact_tiles=self.exact_tiles,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
-            near_crossing=self.near_crossing, index=index,
+            near_crossing=self.near_crossing, index=index, row_ranges=row_ranges,
         )
+        if count is not None:
+            # rasterize already synchronized past the copy, so this is free.
+            count[1].synchronize()
+            self.last_visible_count = int(count[0])
         lap("rasterize")
 
         depth, extras = extract_depth_and_extras(out, depth_ratio, self.with_extras)

@@ -90,9 +90,14 @@ __device__ __forceinline__ long long count_tiles(const int4& rect, const ExactCo
   return n;
 }
 
-cudaError_t launch_preprocess(const SurfelInputs& in, const SurfelCamera& cam,
-                              const SurfelOptions& opt, int tiles_x, int tiles_y,
-                              const SplatRecords& out, cudaStream_t stream);
+// lengths[r] = rows in range r if it is visible, else 0.
+cudaError_t launch_visible_lengths(const SurfelInputs& in, long long* lengths, cudaStream_t stream);
+
+// compact_starts: null, or the exclusive scan of the visible range lengths
+// ([num_ranges+1]); splat i is then the i-th row of the visible ranges.
+cudaError_t launch_preprocess(const SurfelInputs& in, const long long* compact_starts,
+                              const SurfelCamera& cam, const SurfelOptions& opt, int tiles_x,
+                              int tiles_y, const SplatRecords& out, cudaStream_t stream);
 
 cudaError_t launch_emit(const SplatRecords& rec, const long long* ends, int n, int tiles_x,
                         int width, unsigned long long* keys, uint32_t* vals, cudaStream_t stream);

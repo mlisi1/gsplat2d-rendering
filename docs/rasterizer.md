@@ -220,11 +220,19 @@ compression costs no per-frame float32 copy.
 
 `index` (int32, optional) renders only those attribute rows, in that
 order: splat `i` is row `index[i]`, and entries outside the rows are
-skipped. `SplatRenderer` passes the survivors of culling this way, so
+skipped. `row_ranges` (int64 offsets `[R+1]`, bool visible `[R]`) instead
+names contiguous row ranges, e.g. octree leaves: the core sums the visible
+ranges' lengths, scans them over the R ranges (one small sync for the
+total), and thread `i` finds its row by binary search over the packed
+starts. Every per-splat stage and buffer is then sized by the visible
+splats with no per-frame index. `SplatRenderer` uses ranges for plain
+culling and an index when candidate filters narrow rows further, so
 culling never copies attributes. Preprocess is memory-bound (it reads
 every attribute of every splat in front of the camera), so the copy cost
 about as much as the render: 7.2M splats with culling went from 11.2 to
-6.8 ms per frame.
+6.8 ms per frame. With ranges instead of an index, culling beats brute
+force (cameras inside that scene: 5.4 against 5.9 ms, bit-identical); on
+1M-splat models where it removes nothing on screen it costs ~0.1 ms.
 
 ## Tests
 

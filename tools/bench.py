@@ -44,6 +44,9 @@ def parse_args():
     p.add_argument("--size", default="1280x720")
     p.add_argument("--fov", type=float, default=60.0)
     p.add_argument("--up", choices="xyz", default="z")
+    p.add_argument("--orbit-radius", type=float, default=50.0,
+                   help="orbit radius as a percentile of splat distances from the median; "
+                        "small values put the cameras inside the scene")
     p.add_argument("--lowpass", choices=["header", "on", "off"], default="header",
                    help="surfel low-pass: from the PLY header (default on), or forced")
     p.add_argument("--configs", default=DEFAULT_CONFIGS,
@@ -150,7 +153,7 @@ def main():
         model = load(args, CONFIGS[members[0]][0])
         if cams is None:
             cams = (eval_cameras(args.cameras, args.every) if args.cameras else
-                    orbit_cameras(model.xyz, args.orbit, w, h, args.fov, args.up))
+                    orbit_cameras(model.xyz, args.orbit, w, h, args.fov, args.up, args.orbit_radius))
         octree = attach_octree(args, model) if any(CONFIGS[n][1].get("octree") for n in members) else None
         for n in members:
             kw = dict(CONFIGS[n][1])

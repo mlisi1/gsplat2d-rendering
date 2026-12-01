@@ -66,9 +66,22 @@ __device__ __forceinline__ Ellipse image_ellipse(Vec3 p, Vec3 h1, Vec3 h2, float
   return e;
 }
 
+// The last range starting at or before row src (offsets ascending, from 0),
+// so empty ranges are passed over. Neighbouring threads search for
+// neighbouring rows, so the loads stay in cache.
+__device__ __forceinline__ int range_of(const long long* offsets, int num_ranges, long long src) {
+  int lo = 0, hi = num_ranges;
+  while (hi - lo > 1) {
+    int mid = (lo + hi) >> 1;
+    if (offsets[mid] <= src) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 template <typename T>
-__global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptions opt,
-                                  int tiles_x, int tiles_y, SplatRecords out) {
+__global__ void preprocess_kernel(SurfelInputs in, const long long* compact_starts, SurfelCamera cam,
+                                  SurfelOptions opt, int tiles_x, int tiles_y, SplatRecords out) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= in.n) return;
   out.count[i] = 0;
@@ -76,6 +89,10 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   if (in.index) {
     src = in.index[i];
     if (src < 0 || src >= in.rows) return;
+  }
+  if (compact_starts) {  // i-th row of the visible ranges, packed back to back
+    int r = range_of(compact_starts, in.num_ranges, i);
+    src = in.range_offsets[r] + (i - compact_starts[r]);
   }
 
   const float* W = cam.w2c;
@@ -203,15 +220,27 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
 
 }  // namespace
 
-cudaError_t launch_preprocess(const SurfelInputs& in, const SurfelCamera& cam,
-                              const SurfelOptions& opt, int tiles_x, int tiles_y,
-                              const SplatRecords& out, cudaStream_t stream) {
+__global__ void visible_lengths_kernel(const long long* offsets, const uint8_t* visible, int num_ranges,
+                                       long long* lengths) {
+  int r = blockIdx.x * blockDim.x + threadIdx.x;
+  if (r < num_ranges) lengths[r] = visible[r] ? offsets[r + 1] - offsets[r] : 0;
+}
+
+cudaError_t launch_visible_lengths(const SurfelInputs& in, long long* lengths, cudaStream_t stream) {
+  visible_lengths_kernel<<<(in.num_ranges + 255) / 256, 256, 0, stream>>>(
+      in.range_offsets, in.range_visible, in.num_ranges, lengths);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_preprocess(const SurfelInputs& in, const long long* compact_starts,
+                              const SurfelCamera& cam, const SurfelOptions& opt, int tiles_x,
+                              int tiles_y, const SplatRecords& out, cudaStream_t stream) {
   if (in.n == 0) return cudaSuccess;
   int blocks = (in.n + 255) / 256;
   if (in.attr_dtype == DType::F16)
-    preprocess_kernel<__half><<<blocks, 256, 0, stream>>>(in, cam, opt, tiles_x, tiles_y, out);
+    preprocess_kernel<__half><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
   else
-    preprocess_kernel<float><<<blocks, 256, 0, stream>>>(in, cam, opt, tiles_x, tiles_y, out);
+    preprocess_kernel<float><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
   return cudaGetLastError();
 }
 

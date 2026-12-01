@@ -144,3 +144,25 @@ def test_index_matches_gathered_copy(half):
     bad = torch.cat([idx, torch.tensor([-1, 4000, 10**6], device="cuda")])
     skipped = rasterize(*dev, 1, index=bad, **kw)
     assert torch.equal(skipped.rgb, indexed.rgb)
+
+
+def test_row_ranges_match_gathered_rows():
+    """Rendering with row_ranges must equal rendering a copy of the rows of
+    the visible ranges, bit for bit; empty and all-hidden ranges too."""
+    scene = random_scene(4000, seed=6, scale_range=(-3.0, -1.0))
+    dev = [t.cuda() for t in scene]
+    offsets = torch.tensor([0, 700, 700, 1500, 2600, 2600, 4000], device="cuda")
+    visible = torch.tensor([True, True, False, True, False, True], device="cuda")
+    kw = dict(w2c=W2C, campos=campos_of(W2C), lowpass=True, aux=True, **CAM)
+    rows = torch.cat([torch.arange(int(offsets[r]), int(offsets[r + 1]), device="cuda")
+                      for r in range(6) if visible[r]])
+    gathered = rasterize(*[t[rows] for t in dev], 1, **kw)
+    ranged = rasterize(*dev, 1, row_ranges=(offsets, visible), **kw)
+    for k in ("rgb", "depth", "alpha", "normal", "median_depth"):
+        assert torch.equal(getattr(gathered, k), getattr(ranged, k)), k
+    assert gathered.num_pairs == ranged.num_pairs
+
+    hidden = rasterize(*dev, 1, row_ranges=(offsets, torch.zeros_like(visible)), **kw)
+    assert hidden.num_pairs == 0 and hidden.alpha.abs().max().item() == 0.0
+    with pytest.raises(RuntimeError):
+        rasterize(*dev, 1, row_ranges=(offsets, visible), index=rows.int(), **kw)

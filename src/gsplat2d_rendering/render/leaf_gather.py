@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Model rows of the leaves that pass the octree broad phase, as one index
-tensor. The rasterizer reads those rows in place (`_raster.rasterize(...,
-index=)`), so culling never copies splat attributes: a gathered copy of
-every visible splat (~230 bytes each at SH degree 3) used to cost about
-as much as rendering them.
+"""Which model rows a frame renders, and how they reach the kernel.
+
+Plain leaf culling passes the visible leaves as row ranges
+(`rasterize(..., row_ranges=)`): the kernel packs their rows itself, with
+no per-frame index. Candidate filters need a row index, which they narrow
+(`rasterize(..., index=)`). Either way the kernel reads rows in place;
+only LOD proxies and point/disk modes, which render modified attributes,
+gather copies. A gathered copy of every visible splat (~230 bytes each at
+SH degree 3) used to cost about as much as rendering them.
 
 PRECONDITION: the model is in the octree's leaf-contiguous order
 (`model.reorder_(torch.from_numpy(octree.flat_indices))`), so leaf j's
@@ -12,7 +16,13 @@ selects the wrong splats.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Callable
+
 import torch
+
+from gsplat2d_rendering.render.candidate_filters import apply_candidate_filters
+from gsplat2d_rendering.render.lod_blend import append_proxies
 
 
 def leaf_row_index(node_offsets: torch.Tensor, leaf_mask: torch.Tensor) -> torch.Tensor:
@@ -31,3 +41,43 @@ def leaf_row_index(node_offsets: torch.Tensor, leaf_mask: torch.Tensor) -> torch
         torch.arange(total, device=starts.device)
         - torch.repeat_interleave(torch.cumsum(lengths, 0) - lengths, lengths)
     )
+
+
+@dataclass
+class Selection:
+    raw: tuple                            # attribute tensors to rasterize
+    index: torch.Tensor | None            # rows of `raw` to render, or None
+    row_ranges: tuple | None              # (leaf offsets, visible leaves), or None
+    count: tuple | None                   # (_async_count result) when row_ranges is set
+
+
+def select_rows(model, leaf_fine, leaf_coarse, node_offsets, leaf_lengths, proxies, camera,
+                lap: Callable[[str], None], *, render_mode: str, **filters) -> Selection:
+    """`filters`: apply_candidate_filters' keyword options."""
+    fields = (model.xyz, model.raw_opacity, model.raw_scaling,
+              model.raw_rotation, model.features_dc, model.features_rest)
+    coarse = leaf_coarse is not None and bool(leaf_coarse.any())
+    filtered = (filters["sparsity"] > 1 or filters["bounds"] is not None
+                or filters["min_opacity"] > 0.0 or (
+                    leaf_fine is not None and (filters["narrow_phase"] or filters["screen_size"])))
+    if leaf_fine is not None and not (filtered or coarse or render_mode != "gaussian"):
+        return Selection(fields, None, (node_offsets, leaf_fine), _async_count(leaf_lengths, leaf_fine))
+
+    index = leaf_row_index(node_offsets, leaf_fine) if leaf_fine is not None else None
+    index = apply_candidate_filters(fields, index, camera, has_leaf_gather=leaf_fine is not None,
+                                    lap=lap, **filters)
+    if coarse or render_mode != "gaussian":
+        raw = fields if index is None else tuple(f[index] for f in fields)
+        return Selection(append_proxies(leaf_coarse, raw, proxies), None, None, None)
+    return Selection(fields, index, None, None)
+
+
+def _async_count(lengths: torch.Tensor, mask: torch.Tensor):
+    """Rows in the masked leaves, copied to pinned host memory without a
+    sync. Returns (host tensor, event): read it after event.synchronize()."""
+    total = (lengths * mask).sum()
+    host = torch.empty((), dtype=total.dtype, pin_memory=True)
+    host.copy_(total, non_blocking=True)
+    event = torch.cuda.Event()
+    event.record()
+    return host, event
