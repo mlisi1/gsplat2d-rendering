@@ -8,9 +8,63 @@
 namespace surfel_raster {
 namespace {
 
-// Analytic bounds are padded so float rounding in the per-pixel test can
-// never put a contributing pixel outside the tiles it was binned to.
-__device__ __forceinline__ double footprint_pad(double extent) { return 0.01 + 1e-4 * extent; }
+// Analytic bounds are padded so float rounding, here and in the per-pixel
+// test, can never put a contributing pixel outside the tiles it was binned
+// to. The relative term covers the float footprint math below: the half
+// width of a thin ellipse is a square root of a small difference, so its
+// error scales with sqrt(eps) times the ellipse's larger axis.
+__device__ __forceinline__ float footprint_pad(float extent) { return 0.01f + 1e-3f * extent; }
+
+// Below this gap/z ratio the disc nearly reaches the camera plane, Q below
+// loses most of its digits in float, and the footprint is redone in double.
+constexpr float kFloatGap = 0.05f;
+
+struct Ellipse {  // pixel units; {c + X : X^T M^-1 X <= 1}
+  float xc, yc, m12, m22, hx, hy, det, pad;
+  bool valid;
+};
+
+// Image of the cutoff disc {p + u h1 + v h2 : u^2 + v^2 <= r2}, h = s t
+// in camera space. Its dual conic is D = H diag(r2, r2, -1) H^T with
+// H = [h1 | h2 | p]; expanding the centred form of D by hand cancels the
+// p p^T terms exactly, leaving cross products that float handles well:
+//   Q = pz^2 - r2 (h1z^2 + h2z^2) > 0 (disc in front)
+//   centre = (p_xy pz - r2 (h1_xy h1z + h2_xy h2z)) / Q
+//   M_ab = r2 (g1a g1b + g2a g2b - r2 g0a g0b) / Q^2, with
+//   gka = hka pz - hkz pa, g0a = h1a h2z - h1z h2a.
+// Pixels are an axis scaling plus the principal point, so M scales by fx, fy.
+template <typename R>
+__device__ __forceinline__ Ellipse image_ellipse(Vec3 p, Vec3 h1, Vec3 h2, float r2f,
+                                                 const SurfelCamera& cam) {
+  R r2 = r2f, px = p.x, py = p.y, pz = p.z;
+  R ax = h1.x, ay = h1.y, az = h1.z, bx = h2.x, by = h2.y, bz = h2.z;
+  R ez2 = az * az + bz * bz;
+  R r = sqrt(r2), ez = sqrt(ez2);
+  R Q = (pz - r * ez) * (pz + r * ez);
+  R iq = R(1) / Q;
+  R xc = (px * pz - r2 * (ax * az + bx * bz)) * iq;
+  R yc = (py * pz - r2 * (ay * az + by * bz)) * iq;
+  R g1x = ax * pz - az * px, g2x = bx * pz - bz * px, g0x = ax * bz - az * bx;
+  R g1y = ay * pz - az * py, g2y = by * pz - bz * py, g0y = ay * bz - az * by;
+  R s = r2 * iq * iq;
+  R fx = cam.fx, fy = cam.fy;
+  R m11 = s * (g1x * g1x + g2x * g2x - r2 * g0x * g0x) * fx * fx;
+  R m12 = s * (g1x * g1y + g2x * g2y - r2 * g0x * g0y) * fx * fy;
+  R m22 = s * (g1y * g1y + g2y * g2y - r2 * g0y * g0y) * fy * fy;
+  Ellipse e{};
+  e.xc = (float)(fx * xc + R(cam.cx));
+  e.yc = (float)(fy * yc + R(cam.cy));
+  e.m12 = (float)m12;
+  e.m22 = (float)m22;
+  R hx = sqrt(m11 > R(0) ? m11 : R(0)), hy = sqrt(m22 > R(0) ? m22 : R(0));
+  R det = m11 * m22 - m12 * m12;
+  e.hx = (float)hx;
+  e.hy = (float)hy;
+  e.det = (float)(det > R(0) ? det : R(0));
+  e.valid = isfinite(e.xc) && isfinite(e.yc) && isfinite(e.hx) && isfinite(e.hy);
+  e.pad = footprint_pad(fmaxf(e.hx, e.hy));
+  return e;
+}
 
 template <typename T>
 __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptions opt,
@@ -75,61 +129,45 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
 
   // Footprint. The fragment weight o*exp(-rho/2) drops below alpha_min
   // exactly outside rho = r2.
-  double r2 = 2.0 * log((double)o / (double)opt.alpha_min);
-  if (opt.max_sigma > 0.f) r2 = fmin(r2, (double)opt.max_sigma * opt.max_sigma);
-  double r = sqrt(r2);
+  float r2 = 2.f * logf(o / opt.alpha_min);
+  if (opt.max_sigma > 0.f) r2 = fminf(r2, opt.max_sigma * opt.max_sigma);
+  float r = sqrtf(r2);
   float cx_px = cam.fx * p.x / p.z + cam.cx, cy_px = cam.fy * p.y / p.z + cam.cy;
 
   int W_px = cam.width, H_px = cam.height;
-  double x_lo = 0, x_hi = W_px - 1, y_lo = 0, y_hi = H_px - 1;  // pixel-index bounds
+  float x_lo = 0.f, x_hi = W_px - 1, y_lo = 0.f, y_hi = H_px - 1;  // pixel-index bounds
   bool have_conic = false;
-  double xc = 0, yc = 0, m11 = 0, m12 = 0, m22 = 0;
-  double ez = sqrt((double)su * tu.z * su * tu.z + (double)sv * tv.z * sv * tv.z);
-  bool in_front = p.z - r * ez > cam.near_z;
+  Vec3 h1 = scale(tu, su), h2 = scale(tv, sv);
+  float ez = sqrtf(h1.z * h1.z + h2.z * h2.z);
+  float gap = p.z - r * ez;  // camera z of the cutoff disc's nearest point
+  bool in_front = gap > cam.near_z;
   if (!in_front && !opt.near_crossing) return;
+  Ellipse e{};
   if (in_front) {
-    // H = K [su tu | sv tv | p]; dual conic D = H diag(r2, r2, -1) H^T.
-    double h1x = cam.fx * su * tu.x + cam.cx * su * tu.z, h1y = cam.fy * su * tu.y + cam.cy * su * tu.z,
-           h1z = su * tu.z;
-    double h2x = cam.fx * sv * tv.x + cam.cx * sv * tv.z, h2y = cam.fy * sv * tv.y + cam.cy * sv * tv.z,
-           h2z = sv * tv.z;
-    double h3x = cam.fx * p.x + cam.cx * p.z, h3y = cam.fy * p.y + cam.cy * p.z, h3z = p.z;
-    double d11 = r2 * (h1x * h1x + h2x * h2x) - h3x * h3x;
-    double d12 = r2 * (h1x * h1y + h2x * h2y) - h3x * h3y;
-    double d22 = r2 * (h1y * h1y + h2y * h2y) - h3y * h3y;
-    double d13 = r2 * (h1x * h1z + h2x * h2z) - h3x * h3z;
-    double d23 = r2 * (h1y * h1z + h2y * h2z) - h3y * h3z;
-    double d33 = r2 * (h1z * h1z + h2z * h2z) - h3z * h3z;
-    // Centred form: the ellipse is {c + X : X^T M^-1 X <= 1}.
-    xc = d13 / d33;
-    yc = d23 / d33;
-    double inv = 1.0 / (d33 * d33);
-    m11 = (d13 * d13 - d11 * d33) * inv;
-    m12 = (d13 * d23 - d12 * d33) * inv;
-    m22 = (d23 * d23 - d22 * d33) * inv;
-    double hx = sqrt(fmax(m11, 0.0)), hy = sqrt(fmax(m22, 0.0));
-    if (isfinite(xc) && isfinite(yc) && isfinite(hx) && isfinite(hy)) {
-      double px = footprint_pad(hx), py = footprint_pad(hy);
-      x_lo = xc - hx - 0.5 - px;
-      x_hi = xc + hx - 0.5 + px;
-      y_lo = yc - hy - 0.5 - py;
-      y_hi = yc + hy - 0.5 + py;
+    e = gap > kFloatGap * p.z ? image_ellipse<float>(p, h1, h2, r2, cam)
+                              : image_ellipse<double>(p, h1, h2, r2, cam);
+    if (e.valid) {
+      x_lo = e.xc - e.hx - 0.5f - e.pad;
+      x_hi = e.xc + e.hx - 0.5f + e.pad;
+      y_lo = e.yc - e.hy - 0.5f - e.pad;
+      y_hi = e.yc + e.hy - 0.5f + e.pad;
       have_conic = true;
     }
   }
   if (opt.lowpass) {
     // Screen-space blob 2*|d|^2 <= r2, i.e. a circle of radius r/sqrt(2).
-    double rl = r * 0.70710678118654752 + footprint_pad(r);
+    float rl = r * 0.70710678f + footprint_pad(r);
     if (have_conic) {
-      x_lo = fmin(x_lo, cx_px - rl - 0.5);
-      x_hi = fmax(x_hi, cx_px + rl - 0.5);
-      y_lo = fmin(y_lo, cy_px - rl - 0.5);
-      y_hi = fmax(y_hi, cy_px + rl - 0.5);
+      x_lo = fminf(x_lo, cx_px - rl - 0.5f);
+      x_hi = fmaxf(x_hi, cx_px + rl - 0.5f);
+      y_lo = fminf(y_lo, cy_px - rl - 0.5f);
+      y_hi = fmaxf(y_hi, cy_px + rl - 0.5f);
     }
     have_conic = false;  // the union is not one conic
   }
-  int ix0 = (int)fmax(ceil(x_lo), 0.0), ix1 = (int)fmin(floor(x_hi), (double)(W_px - 1));
-  int iy0 = (int)fmax(ceil(y_lo), 0.0), iy1 = (int)fmin(floor(y_hi), (double)(H_px - 1));
+  // Clamp in float before converting: a huge footprint must not overflow int.
+  int ix0 = (int)fmaxf(ceilf(x_lo), 0.f), ix1 = (int)fminf(floorf(x_hi), (float)(W_px - 1));
+  int iy0 = (int)fmaxf(ceilf(y_lo), 0.f), iy1 = (int)fminf(floorf(y_hi), (float)(H_px - 1));
   if (ix0 > ix1 || iy0 > iy1) return;
   int4 rect = make_int4(ix0 / kTile, iy0 / kTile, ix1 / kTile, iy1 / kTile);
 
@@ -145,10 +183,10 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   ec.valid = false;
   if (opt.exact_tiles && have_conic) {
     ec.valid = true;
-    ec.xc = xc; ec.yc = yc; ec.m12 = m12; ec.m22 = m22;
-    ec.hx = sqrt(fmax(m11, 0.0));
-    ec.det = fmax(m11 * m22 - m12 * m12, 0.0);
-    ec.pad = footprint_pad(fmax((double)ec.hx, sqrt(fmax(m22, 0.0))));
+    ec.xc = e.xc; ec.yc = e.yc; ec.m12 = e.m12; ec.m22 = e.m22;
+    ec.hx = e.hx;
+    ec.det = e.det;
+    ec.pad = e.pad;
     store_conic(out.conic, i, ec);
   } else if (out.conic) {
     store_conic(out.conic, i, ec);

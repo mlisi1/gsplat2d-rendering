@@ -119,10 +119,37 @@ That is more faithful but expensive: each such splat is binned to every tile. Wi
 (`r² = min(r², max_sigma²)`, applied in the raster test too): fewer pairs,
 slightly different image.
 
-All analytic bounds are padded by `0.01 + 1e-4·extent` px, so float
-rounding in the per-pixel test can never put a contributing pixel
-outside its binned tiles. The footprint math runs in double precision
-(a few dozen operations per splat).
+### Evaluating it in float
+
+Evaluated literally, `D13² - D11·D33` cancels catastrophically: both
+terms carry `p_x² p_z²` (times `f²` and the `c_x·z` terms in pixels), and
+in float the result is noise for ordinary splats. Expanding by hand in
+normalized camera coordinates (`h1 = s_u t_u`, `h2 = s_v t_v`, no `K`)
+cancels those terms exactly:
+
+```
+Q      = p_z² - r²(h1z² + h2z²)  = (p_z - r·ez)(p_z + r·ez)  > 0 in front
+centre = (p_a p_z - r²(h1a h1z + h2a h2z)) / Q              a ∈ {x, y}
+M_ab   = r² (g1a g1b + g2a g2b - r² g0a g0b) / Q²
+         gka = hka p_z - hkz p_a,   g0a = h1a h2z - h1z h2a
+```
+
+(the `p pᵀ` part leaves `r²·Σ gk gkᵀ`; the rank-2 part leaves the
+Cauchy–Binet minor `-r⁴ g0 g0ᵀ`). Pixels are an axis scaling plus the
+principal point: `centre_px = f·centre + c`, `M_px = diag(f) M diag(f)`.
+
+This runs in float. The one ill-conditioned case left is `Q` when the
+disc nearly reaches the camera plane, so splats with
+`p_z - r·ez < 0.05·p_z` redo the same formula in double. On a consumer GPU
+(FP64 at 1/64 rate) the double version used to be most of the preprocess
+time: 7.2M splats, 1280×720, brute force went from 12.7 to 6.9 ms with
+bit-identical images.
+
+All analytic bounds are padded by `0.01 + 1e-3·max(hx, hy)` px, so float
+rounding, here and in the per-pixel test, can never put a contributing
+pixel outside its binned tiles. The relative term covers thin ellipses,
+whose half width is the square root of a small difference and so has an
+error of about `sqrt(eps)` times the long axis.
 
 ### Exact tiles
 

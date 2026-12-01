@@ -58,6 +58,17 @@ CASES = {
     "equal_depth": [((0.0, 0.0, 2.0), FACING, (0.3, 0.3), 0.5, (1, 0, 0)),
                     ((0.05, 0.0, 2.0), FACING, (0.3, 0.3), 0.5, (0, 0, 1))],
     "behind_camera": [((0.0, 0.0, -1.0), FACING, (3.0, 3.0), 0.9, (1, 0, 0)), BG_WALL],
+    # The footprint is computed in float unless the cutoff disc reaches
+    # within 5% of the camera plane (gap / z < 0.05, r = 3.30 at o = 0.9):
+    # one tilted disc either side of that switch.
+    "float_footprint_near_switch": [((0.8, 0.2, 2.0), quat((1, 0, 0), 1.2), (0.612, 0.612), 0.9,
+                                     (1, 0, 0)), BG_WALL],
+    "double_footprint_near_switch": [((0.8, 0.2, 2.0), quat((1, 0, 0), 1.2), (0.628, 0.628), 0.9,
+                                      (0, 1, 0)), BG_WALL],
+    # Long, thin and steeply tilted: the half width is the square root of a
+    # small difference, the float footprint's weakest case.
+    "thin_tilted_long": [((0.3, -0.2, 2.0), quat((1, 1, 0), 1.4), (0.8, 1e-3), 0.95, (1, 1, 0)),
+                         ((-0.2, 0.1, 1.5), quat((0, 1, 1), 1.5), (1e-3, 0.6), 0.95, (0, 1, 1)), BG_WALL],
 }
 
 
