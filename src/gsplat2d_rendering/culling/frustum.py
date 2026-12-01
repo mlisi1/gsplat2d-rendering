@@ -73,6 +73,15 @@ def padded_aabbs(node_aabbs: torch.Tensor, pad: float) -> torch.Tensor:
     return torch.cat([node_aabbs[:, :3] - pad, node_aabbs[:, 3:] + pad], dim=1)
 
 
+
+def fp16_slack_aabbs(boxes: torch.Tensor) -> torch.Tensor:
+    """Boxes computed from float32 splats, grown to hold the same splats
+    read as fp16 (compression level 1+): rounding moves a centre by up to
+    2^-11 of its magnitude and a scale by about |log scale| * 2^-11 (~1%)."""
+    extent = (boxes[:, 3:] - boxes[:, :3]).amax(dim=1, keepdim=True).clamp_min(0.0)
+    magnitude = boxes.abs().amax(dim=1, keepdim=True)
+    return padded_aabbs(boxes, 2.0 ** -10 * magnitude + 0.02 * extent)
+
 def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
                      log_scales: torch.Tensor) -> torch.Tensor:
     """Leaf AABBs grown by how far their splats can draw: SPLAT_REACH_SIGMAS
@@ -88,6 +97,34 @@ def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
     reach = torch.segment_reduce(largest, "max", lengths=lengths, unsafe=True, initial=0.0)
     return padded_aabbs(node_aabbs, (SPLAT_REACH_SIGMAS * reach.clamp_min(0.0))
                         .to(node_aabbs.dtype).unsqueeze(1))
+
+
+
+def splat_reach_aabbs(node_offsets: torch.Tensor, xyz: torch.Tensor,
+                      opacity_logits: torch.Tensor, log_scales: torch.Tensor,
+                      alpha_min: float = 1.0 / 255.0) -> torch.Tensor:
+    """[L, 6] per-leaf boxes that every splat's drawn disc fits in: the
+    union of each splat's centre +- its own reach, sqrt(2 ln(o/alpha_min))
+    standard deviations of its larger scale. Exact like `leaf_reach_aabbs`
+    but tighter, since one large or opaque splat no longer grows its whole
+    leaf; it needs every splat, so it suits boxes computed once and stored
+    (`Octree.reach_aabbs`, e.g. a chunk-streaming manifest). The low-pass
+    blob is not included: it has a fixed pixel size (`lowpass_pad_ndc`).
+    Rows must be in leaf-contiguous order. Splats the kernel culls as
+    degenerate are left out; a leaf with none left gets an empty box,
+    which no frustum test passes."""
+    xyz = xyz.float()
+    o = torch.sigmoid(opacity_logits.float().reshape(-1))
+    reach = (torch.sqrt(2.0 * torch.log(o / alpha_min).clamp_min(0.0))
+             * log_scales.float().amax(dim=-1).exp()).unsqueeze(1)
+    ok = (torch.isfinite(xyz).all(dim=1) & torch.isfinite(reach[:, 0])).unsqueeze(1)
+    inf = torch.tensor(float("inf"), device=xyz.device)
+    lo = torch.where(ok, xyz - reach, inf)
+    hi = torch.where(ok, xyz + reach, -inf)
+    lengths = (node_offsets[1:] - node_offsets[:-1]).to(device=xyz.device, dtype=torch.int64)
+    seg = lambda t, op: torch.segment_reduce(t, op, lengths=lengths, axis=0, unsafe=True,
+                                             initial=float("inf") if op == "min" else -float("inf"))
+    return torch.cat([seg(lo, "min"), seg(hi, "max")], dim=1)
 
 
 def splat_reach(xyz: torch.Tensor, log_scales: torch.Tensor, opacity_logits: torch.Tensor,

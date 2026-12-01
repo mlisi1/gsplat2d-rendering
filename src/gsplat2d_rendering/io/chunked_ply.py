@@ -18,7 +18,7 @@ from pathlib import Path
 
 from plyfile import PlyData
 
-from gsplat2d_rendering.io.ply import _gaussian_model_from_element
+from gsplat2d_rendering.io.ply import _gaussian_model_from_element, _lowpass_from_comments
 from gsplat2d_rendering.model import GaussianModel
 
 
@@ -65,6 +65,11 @@ class ChunkedPlyReader:
         ply = PlyData.read(self.path)
         self._element = ply.elements[0]
         self._comments = list(ply.comments)
+
+    @property
+    def surfel_lowpass(self) -> bool:
+        """The file's low-pass flag (header comment, default on)."""
+        return _lowpass_from_comments(self._comments, True)
 
     def read_range(
         self,

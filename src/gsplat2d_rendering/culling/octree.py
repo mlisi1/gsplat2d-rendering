@@ -42,6 +42,10 @@ class Octree:
     proxy_rotation: np.ndarray | None = None         # [L, 4], normalized quaternion (w, x, y, z)
     proxy_opacity: np.ndarray | None = None          # [L, 1], already activated ([0, 1])
     proxy_features_dc: np.ndarray | None = None      # [L, 1, 3], raw SH-DC space (pre C0/+0.5)
+    # [L, 6] boxes every leaf's splats draw within (frustum.splat_reach_aabbs),
+    # for culling without the splats at hand, e.g. a chunk-streaming
+    # manifest. None unless the caller computed and attached them.
+    reach_aabbs: np.ndarray | None = None
 
     @property
     def has_lod(self) -> bool:
@@ -143,6 +147,8 @@ def save_octree(path: str | Path | object, octree: Octree) -> None:
             proxy_opacity=octree.proxy_opacity,
             proxy_features_dc=octree.proxy_features_dc,
         )
+    if octree.reach_aabbs is not None:
+        kwargs.update(reach_aabbs=octree.reach_aabbs)
     target = path if hasattr(path, "write") else str(path)
     np.savez_compressed(target, **kwargs)
     dest = getattr(path, "name", path)
@@ -162,6 +168,7 @@ def load_octree(path: str | Path | object) -> Octree:
         proxy_rotation=data["proxy_rotation"] if has_lod else None,
         proxy_opacity=data["proxy_opacity"] if has_lod else None,
         proxy_features_dc=data["proxy_features_dc"] if has_lod else None,
+        reach_aabbs=data["reach_aabbs"] if "reach_aabbs" in data.files else None,
     )
     dest = getattr(path, "name", path)
     info(__name__, f"Loaded octree ({len(octree.node_aabbs):,} leaf nodes) from {dest}")

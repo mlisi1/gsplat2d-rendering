@@ -166,6 +166,11 @@ model = gs2d.load_gaussian_model("scene.ply", device="cpu")
 xyz_np = model.xyz.float().cpu().numpy()
 manifest = gs2d.build_octree(xyz_np, leaf_max=500_000)   # coarse -- target splats/chunk
 model.reorder_(torch.from_numpy(manifest.flat_indices.astype("int64")))
+# Where each chunk's splats can draw, so residency loads every chunk that
+# reaches into view, not just those whose centres are in it.
+manifest.reach_aabbs = gs2d.culling.splat_reach_aabbs(
+    torch.from_numpy(manifest.node_offsets), model.xyz, model.raw_opacity,
+    model.raw_scaling).numpy()
 gs2d.write_gaussian_model("scene_chunked.ply", model)
 with open("scene_chunks.idx", "wb") as fh:
     gs2d.save_octree(fh, manifest)
@@ -187,6 +192,12 @@ if swap is not None:
 
 Key ideas, each documented in depth in its own module:
 
+- **Residency loads every chunk whose splats can draw in view**
+  (`manager.py`), tested against the manifest's `reach_aabbs` (each splat's
+  own reach, unioned per chunk) and a frustum widened by the low-pass
+  blob. Centre-only chunk boxes left out chunks covering up to 38% of the
+  image on a real scene with no hop margins. A manifest without
+  `reach_aabbs` still works, with a warning, but relies on hop margins.
 - **Two residency tiers, both CPU-resident** (`manager.py`): "VRAM tier"
   (composited into the model you actually render, `vram_margin_hops` beyond
   the camera's strict frustum) and "RAM tier" (`ram_margin_hops` further

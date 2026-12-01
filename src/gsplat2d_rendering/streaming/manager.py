@@ -41,7 +41,12 @@ import numpy as np
 import torch
 
 from gsplat2d_rendering.culling import Octree
-from gsplat2d_rendering.culling.frustum import visible_leaf_mask_torch
+from gsplat2d_rendering._log import warning
+from gsplat2d_rendering.culling.frustum import (
+    fp16_slack_aabbs,
+    lowpass_pad_ndc,
+    visible_leaf_mask_torch,
+)
 from gsplat2d_rendering.io.chunked_ply import ChunkedPlyReader
 from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.streaming.adjacency import build_chunk_adjacency, nearest_chunk_id
@@ -80,10 +85,23 @@ class ChunkManager:
         self._fine = FineOctreeCache(fine_leaf_max)
 
         self._chunk_offsets = manifest.node_offsets
-        self._aabbs_gpu = torch.from_numpy(manifest.node_aabbs).to(device)
         # One open mmap for the whole session instead of re-parsing the PLY
         # header and re-establishing the mmap on every single chunk read.
         self._reader = ChunkedPlyReader(chunked_ply_path)
+        # Residency must load every chunk whose splats can draw in view, not
+        # only those whose centres are in it: measured on real scenes with
+        # no hop margins, centre boxes left out chunks covering up to 38% of
+        # the image. The manifest's reach boxes cover the discs; low-pass
+        # blobs, a fixed pixel size, widen the frustum instead.
+        boxes = manifest.reach_aabbs
+        if boxes is None:
+            warning(__name__, "chunk manifest has no reach_aabbs: chunks whose splats reach into "
+                    "view from outside it load only if hop margins cover them (attach "
+                    "culling.splat_reach_aabbs to the manifest when building it)")
+            boxes = manifest.node_aabbs
+        self._reach_aabbs_gpu = torch.from_numpy(boxes).to(device)
+        self._lowpass = (self._reader.surfel_lowpass if surfel_lowpass is None
+                         else surfel_lowpass)
 
         # Tier classification only -- both dicts hold CPU-resident
         # GaussianModels (see module docstring). Mutated only from whatever
@@ -181,8 +199,7 @@ class ChunkManager:
         at a time would directly extend startup latency.
 
         Returns `(model, octree)` ready to install into a renderer."""
-        mask = visible_leaf_mask_torch(self._aabbs_gpu, camera.full_proj_transform)
-        ids = torch.nonzero(mask, as_tuple=True)[0].tolist()
+        ids = sorted(self.visible_chunk_ids(camera))
         if not ids:
             ids = [nearest_chunk_id(self.manifest.node_aabbs, self._resolve_anchor(camera, anchor))]
 
@@ -216,9 +233,7 @@ class ChunkManager:
         for result in self._transitions.drain():
             self._apply_transition_result(result)
 
-        proj = camera.full_proj_transform
-        frustum_mask = visible_leaf_mask_torch(self._aabbs_gpu, proj)
-        frustum_visible = set(torch.nonzero(frustum_mask, as_tuple=True)[0].tolist())
+        frustum_visible = self.visible_chunk_ids(camera)
         if not frustum_visible:
             frustum_visible = {nearest_chunk_id(self.manifest.node_aabbs, self._resolve_anchor(camera, anchor))}
 
@@ -284,11 +299,14 @@ class ChunkManager:
     # ── debug / introspection ────────────────────────────────────────────────
 
     def visible_chunk_ids(self, camera) -> set[int]:
-        """Which chunks intersect `camera`'s frustum -- independent of
-        residency. Useful for a debug overlay that wants to bound which
-        disk-tier chunk boxes are even worth drawing, keeping overlay cost
-        independent of total chunk count."""
-        mask = visible_leaf_mask_torch(self._aabbs_gpu, camera.full_proj_transform)
+        """Chunks with splats that can draw in `camera`'s view --
+        independent of residency. Also useful for a debug overlay that
+        wants to bound which disk-tier chunk boxes are worth drawing."""
+        boxes = self._reach_aabbs_gpu
+        if self.compression_level >= 1:
+            boxes = fp16_slack_aabbs(boxes)
+        pad = lowpass_pad_ndc(camera.width, camera.height) if self._lowpass else (0.0, 0.0)
+        mask = visible_leaf_mask_torch(boxes, camera.full_proj_transform, pad)
         return set(torch.nonzero(mask, as_tuple=True)[0].tolist())
 
     def chunk_states(self) -> dict[int, str]:
