@@ -26,6 +26,16 @@ CONFIGS: dict[str, tuple[dict, dict]] = {
     "fp16_culled": ({"compression_level": 1}, {"octree": True}),
     "sh1": ({"compression_level": 2, "target_sh_degree": 1}, {}),
     "sh0": ({"compression_level": 3}, {}),
+    # Ablations: octree leaf size (default 5000), Gaussian truncation, LOD.
+    "leaf1k": ({}, {"octree": {"leaf_max": 1000}}),
+    "leaf2k": ({}, {"octree": {"leaf_max": 2000}}),
+    "leaf20k": ({}, {"octree": {"leaf_max": 20000}}),
+    "leaf50k": ({}, {"octree": {"leaf_max": 50000}}),
+    "max_sigma2": ({}, {"max_sigma": 2.0}),
+    "max_sigma2.5": ({}, {"max_sigma": 2.5}),
+    "lod8": ({}, {"octree": {"lod": True}, "octree_lod": True, "lod_leaf_pixel_threshold": 8.0}),
+    "lod16": ({}, {"octree": {"lod": True}, "octree_lod": True, "lod_leaf_pixel_threshold": 16.0}),
+    "lod32": ({}, {"octree": {"lod": True}, "octree_lod": True, "lod_leaf_pixel_threshold": 32.0}),
 }
 DEFAULT_CONFIGS = "brute,culled,fast_sort,fp16,max_sigma3"
 

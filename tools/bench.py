@@ -65,10 +65,30 @@ def load(args, load_kw):
     return gs2d.load_gaussian_model(args.ply, device="cuda", surfel_lowpass=lowpass, **load_kw)
 
 
-def attach_octree(args, model):
-    octree = gs2d.load_or_build_octree(args.ply, model.xyz.float().cpu().numpy(), build_index=True)
+def attach_octree(args, model, spec: dict):
+    """`spec`: {"leaf_max": N, "lod": bool}. Without LOD the octree comes
+    from the on-disk cache (one file per leaf size); with LOD it is built
+    in memory, to keep proxies out of a cache other tools share."""
+    xyz = model.xyz.float().cpu().numpy()
+    leaf_max, lod = spec.get("leaf_max", 5000), spec.get("lod", False)
+    if not lod:
+        octree = gs2d.load_or_build_octree(args.ply, xyz, leaf_max=leaf_max, build_index=True)
+    else:
+        octree = gs2d.build_octree(xyz, leaf_max=leaf_max)
+        if lod:
+            from gsplat2d_rendering.lod import build_leaf_proxies
+            np_ = lambda t: t.float().cpu().numpy()
+            (octree.proxy_xyz, octree.proxy_scale, octree.proxy_rotation, octree.proxy_opacity,
+             octree.proxy_features_dc) = build_leaf_proxies(
+                octree, xyz, np_(model.get_opacity), np_(model.get_scaling),
+                np_(model.get_rotation), np_(model.features_dc))
     model.reorder_(torch.from_numpy(octree.flat_indices).to("cuda"))
     return octree
+
+
+def octree_spec(name: str):
+    spec = CONFIGS[name][1].get("octree")
+    return None if not spec else ({} if spec is True else dict(spec))
 
 
 def kernel_breakdown(renderer, cams) -> list[tuple[str, float]]:
@@ -145,18 +165,30 @@ def main():
     unknown = [n for n in names if n not in CONFIGS]
     if unknown:
         sys.exit(f"unknown configs: {unknown}; known: {list(CONFIGS)}")
-    groups: dict[str, list[str]] = {}
+    # One model load per (load options, octree spec). Configs without an
+    # octree join the first octree spec seen with their load options, so
+    # they share its row order and compare bit for bit.
+    load_key = lambda n: repr(sorted(CONFIGS[n][0].items()))
+    first_spec: dict[str, dict] = {}
     for n in names:
-        groups.setdefault(repr(sorted(CONFIGS[n][0].items())), []).append(n)
+        if octree_spec(n) is not None:
+            first_spec.setdefault(load_key(n), octree_spec(n))
+    groups: dict[str, list[str]] = {}
+    specs: dict[str, dict | None] = {}
+    for n in names:
+        spec = octree_spec(n) if octree_spec(n) is not None else first_spec.get(load_key(n))
+        key = f"{load_key(n)}|{None if spec is None else sorted(spec.items())}"
+        groups.setdefault(key, []).append(n)
+        specs[key] = spec
 
     w, h = (int(v) for v in args.size.split("x"))
     cams, ref, rows, results = None, None, [], {}
-    for members in groups.values():
+    for key, members in groups.items():
         model = load(args, CONFIGS[members[0]][0])
         if cams is None:
             cams = (eval_cameras(args.cameras, args.every) if args.cameras else
                     orbit_cameras(model.xyz, args.orbit, w, h, args.fov, args.up, args.orbit_radius))
-        octree = attach_octree(args, model) if any(CONFIGS[n][1].get("octree") for n in members) else None
+        octree = attach_octree(args, model, specs[key]) if specs[key] is not None else None
         for n in members:
             kw = dict(CONFIGS[n][1])
             use_octree = kw.pop("octree", False)
