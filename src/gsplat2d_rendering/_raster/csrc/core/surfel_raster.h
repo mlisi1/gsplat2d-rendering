@@ -15,14 +15,20 @@ namespace surfel_raster {
 
 enum class DType : int { F32 = 0, F16 = 1 };
 
+// Attributes are [rows, ...] arrays. Without `index` the n = rows splats are
+// rendered in order; with it, splat i is row index[i] (a culled subset of
+// a larger model, read in place instead of gathered into a copy first).
 struct SurfelInputs {
-  int n = 0;
-  const float* means = nullptr;          // [N,3] world, always float32
-  const void* quats = nullptr;           // [N,4] (w,x,y,z), unnormalized
-  const void* log_scales = nullptr;      // [N,2]
-  const void* opacity_logits = nullptr;  // [N]
-  const void* features_dc = nullptr;     // [N,3]: SH DC, or final RGB when sh_degree < 0
-  const void* features_rest = nullptr;   // [N,rest_stride,3]; may be null when sh_degree <= 0
+  int n = 0;                             // splats to render
+  const int32_t* index = nullptr;        // [n] device rows, or null for rows 0..n-1
+  long long rows = 0;                    // attribute rows; index entries outside are skipped
+  const void* means = nullptr;           // [rows,3] world
+  DType means_dtype = DType::F32;        // float16 positions are read as stored
+  const void* quats = nullptr;           // [rows,4] (w,x,y,z), unnormalized
+  const void* log_scales = nullptr;      // [rows,2]
+  const void* opacity_logits = nullptr;  // [rows]
+  const void* features_dc = nullptr;     // [rows,3]: SH DC, or final RGB when sh_degree < 0
+  const void* features_rest = nullptr;   // [rows,rest_stride,3]; may be null when sh_degree <= 0
   int rest_stride = 0;                   // SH coefficients stored per splat beyond DC
   DType attr_dtype = DType::F32;         // dtype of every attribute except means
   int sh_degree = 0;                     // 0..3, or -1 for precomputed RGB

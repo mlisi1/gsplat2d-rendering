@@ -113,15 +113,16 @@ universally correct:
   and rasterizes splats whose octree leaf intersects the view frustum.
   `leaf_max` (see `build_octree`) is the key knob — bigger leaves mean
   cheaper index-building and coarser culling, smaller leaves mean tighter
-  culling at more per-frame gather overhead.
+  culling at more per-frame index-building overhead. Culled splats are
+  read in place by the kernel, never copied.
 - **Two-level LOD** [STILL NOT FULLY SUPPORTED](`octree_lod=True`, built via `compute_lod=True` in
   `load_or_build_octree`): leaves whose projected screen size falls below
   `lod_leaf_pixel_threshold` render as one precomputed, moment-matched
   "proxy" Gaussian instead of their full splat set.
 - **In-memory compression** (`compression_level=0..3` in
   `load_gaussian_model`): fp16 storage, then progressively truncated
-  spherical harmonics. Reduces VRAM and per-frame gather bandwidth, not
-  rasterizer cost directly.
+  spherical harmonics. Reduces VRAM, and the kernel's per-splat stage,
+  which is memory-bound, reads half the bytes.
 - **Opacity pruning** (`opacity_threshold` in `load_gaussian_model`):
   permanently drops splats at or under a given activated opacity at load
   time — on real trained models this is often a majority of all splats.

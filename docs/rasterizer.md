@@ -215,9 +215,17 @@ rgb = C + T·bg;  alpha = 1-T;  depth = Dz/alpha (0 if alpha == 0)
 computes no normals and no blob term. The 2DGS depth-distortion channel
 is not produced: it is a training loss, not a viewer output.
 
-Attributes other than positions may be float16 (`compression_level >= 1`).
-Preprocess reads them directly, so compression costs no per-frame float32
-copy.
+Attributes may be float16 (`compression_level >= 1`), positions included;
+all but positions share one dtype. Preprocess reads them directly, so
+compression costs no per-frame float32 copy.
+
+`index` (int32, optional) renders only those attribute rows, in that
+order: splat `i` is row `index[i]`, and entries outside the rows are
+skipped. `SplatRenderer` passes the survivors of culling this way, so
+culling never copies attributes. Preprocess is memory-bound (it reads
+every attribute of every splat in front of the camera), so the copy cost
+about as much as the render: 7.2M splats with culling went from 11.2 to
+6.8 ms per frame.
 
 ## Tests
 

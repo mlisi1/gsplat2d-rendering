@@ -39,6 +39,7 @@ int bit_width(unsigned v) {
 bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOptions& opt,
                 const SurfelOutputs& out) {
   if (in.n < 0 || cam.width <= 0 || cam.height <= 0) return false;
+  if (!in.index && in.rows != 0 && in.rows != in.n) return false;
   if (in.n > 0 && (!in.means || !in.quats || !in.log_scales || !in.opacity_logits ||
                    !in.features_dc))
     return false;

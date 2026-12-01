@@ -23,6 +23,7 @@ from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.render.candidate_filters import Bounds, apply_candidate_filters
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
 from gsplat2d_rendering.render.extras import extract_depth_and_extras
+from gsplat2d_rendering.render.leaf_gather import leaf_row_index
 from gsplat2d_rendering.render.lod_blend import append_proxies, lod_split, raw_proxy_fields
 from gsplat2d_rendering.render.profiling import Profiler
 
@@ -59,16 +60,10 @@ class SplatRenderer:
     `model.xyz[node_offsets[j]:node_offsets[j+1]]` and the contiguous-slice
     gather below would silently gather the wrong splats.
 
-    Per-frame gather (_gather_leaf_slices) builds one index tensor covering
-    every leaf that passes the frustum test and does a single indexed
-    gather per field, instead of boolean-mask indexing the full model --
-    `tensor[bool_mask]` has to scan/compact the entire N-length mask
-    regardless of how few points survive, a real fixed cost that no amount
-    of tightening *what* got included ever reduces. Whether a single big
-    gather or a per-leaf loop of smaller gathers wins depends on typical
-    leaf count per frame (itself driven by `leaf_max` -- see
-    culling/octree.py) -- measure on your own scene before assuming either
-    direction is faster."""
+    Culling and the candidate filters produce an index of surviving model
+    rows (render/leaf_gather.py), which the kernel reads in place. Only
+    LOD proxies and the point/disk display modes, which render modified
+    attributes, gather copies of those rows first."""
 
     def __init__(self, model: GaussianModel, device: str = "cuda",
                  octree: Octree | None = None, culling_enabled: bool = True,
@@ -171,34 +166,6 @@ class SplatRenderer:
             else:
                 verbose(__name__, "LOD requested but unavailable (no octree, or octree has no proxies)")
 
-    def _gather_leaf_slices(self, leaf_mask: torch.Tensor):
-        """Builds one index tensor covering every True leaf's contiguous
-        point range in the model's own (reorder_-permuted) order, and does
-        a single `tensor[index]` gather per raw field -- touches only the
-        visible K points, never the full N.
-
-        `.item()` on the total visible-point count is a deliberate, small
-        sync -- building a variable-length index tensor is inherently
-        data-dependent, there's no way to avoid some sync here. What
-        matters is its payload is O(visible leaf count), a few thousand at
-        most, not O(N) -- the thing this whole approach replaces was an
-        O(N) sync/scan on *every* frame regardless of visibility."""
-        visible = torch.nonzero(leaf_mask, as_tuple=True)[0]
-        if visible.numel() == 0:
-            z = lambda t: t.new_zeros((0,) + t.shape[1:])
-            return (z(self.model.xyz), z(self.model.raw_opacity), z(self.model.raw_scaling),
-                    z(self.model.raw_rotation), z(self.model.features_dc), z(self.model.features_rest))
-        starts = self._node_offsets_gpu[visible]
-        ends = self._node_offsets_gpu[visible + 1]
-        lengths = ends - starts
-        total = int(lengths.sum().item())
-        idx = torch.repeat_interleave(starts, lengths) + (
-            torch.arange(total, device=starts.device)
-            - torch.repeat_interleave(torch.cumsum(lengths, 0) - lengths, lengths)
-        )
-        return (self.model.xyz[idx], self.model.raw_opacity[idx], self.model.raw_scaling[idx],
-                self.model.raw_rotation[idx], self.model.features_dc[idx], self.model.features_rest[idx])
-
     @property
     def background(self) -> tuple[float, float, float]:
         return self._background
@@ -278,25 +245,26 @@ class SplatRenderer:
         ) if self.octree_lod else (leaf_vis, None)
         lap("lod_select")
 
-        # Brute force (no octree, or culling disabled) falls back to the
-        # raw model tensors directly -- the only place a full N-sized
-        # tensor is still touched on the per-frame hot path.
-        raw = (
-            self._gather_leaf_slices(leaf_fine) if leaf_fine is not None else
-            (model.xyz, model.raw_opacity, model.raw_scaling,
-             model.raw_rotation, model.features_dc, model.features_rest)
-        )
-
-        raw = apply_candidate_filters(
-            raw, camera, has_leaf_gather=leaf_fine is not None, lap=lap,
+        fields = (model.xyz, model.raw_opacity, model.raw_scaling,
+                  model.raw_rotation, model.features_dc, model.features_rest)
+        index = (leaf_row_index(self._node_offsets_gpu, leaf_fine)
+                 if leaf_fine is not None else None)  # None: brute force, every row
+        index = apply_candidate_filters(
+            fields, index, camera, has_leaf_gather=leaf_fine is not None, lap=lap,
             narrow_phase=self.culling_narrow_phase, margin=self.culling_margin,
             screen_size=self.screen_size_culling, min_pixel_radius=self.screen_size_min_pixels,
             sparsity=sparsity, bounds=bounds, min_opacity=min_opacity,
         )
 
-        raw = append_proxies(leaf_coarse, raw, self._proxies_raw)
+        coarse = leaf_coarse is not None and bool(leaf_coarse.any())
+        if coarse or render_mode != "gaussian":
+            raw = fields if index is None else tuple(f[index] for f in fields)
+            raw = append_proxies(leaf_coarse, raw, self._proxies_raw)
+            index = None
+        else:
+            raw = fields
         lap("gather")
-        self.last_visible_count = int(raw[_XYZ].shape[0])
+        self.last_visible_count = int(raw[_XYZ].shape[0] if index is None else index.shape[0])
 
         log_scales, opacity = apply_render_mode(render_mode, raw[_SCALING], raw[_OPACITY], point_size)
         lap("render_mode")
@@ -311,7 +279,7 @@ class SplatRenderer:
             campos=proj_camera.campos, near_z=proj_camera.znear,
             lowpass=model.surfel_lowpass, aux=aux, exact_tiles=self.exact_tiles,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
-            near_crossing=self.near_crossing,
+            near_crossing=self.near_crossing, index=index,
         )
         lap("rasterize")
 

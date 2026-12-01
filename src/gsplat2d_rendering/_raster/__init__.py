@@ -4,9 +4,8 @@
 
 Takes *raw* splat attributes (log scales, opacity logits, unnormalized
 quaternions, SH coefficients): activation and SH evaluation happen inside
-the kernel, only for splats that survive culling. Attributes other than
-positions may be float16; positions are always float32, since half
-precision visibly moves splats in large scenes.
+the kernel, only for splats that survive culling. Attributes may be
+float16; all except positions must share one dtype.
 """
 from __future__ import annotations
 
@@ -40,7 +39,7 @@ def rasterize(
     near_z: float = 0.01, lowpass: bool = True, aux: bool = False,
     exact_tiles: bool = False, rgb8: bool = False, background=(0.0, 0.0, 0.0),
     alpha_min: float = 1.0 / 255.0, alpha_max: float = 0.99, t_min: float = 1e-4,
-    max_sigma: float = 0.0, near_crossing: bool = False,
+    max_sigma: float = 0.0, near_crossing: bool = False, index: torch.Tensor | None = None,
 ) -> RasterOutput:
     """`w2c`: [3, 4] world-to-camera (x_cam = R x_world + t, OpenCV axes),
     any array-like; `campos`: world camera centre (SH view directions).
@@ -52,7 +51,9 @@ def rasterize(
     slightly different image); 0 keeps the exact alpha_min contour.
     `near_crossing` draws the in-front part of discs whose footprint crosses
     the near plane; off (default) culls them, which is faster and matches
-    the previous renderer."""
+    the previous renderer. `index`: render only these rows of the
+    attribute tensors, in this order (e.g. the survivors of culling),
+    read in place rather than gathered into copies first."""
     if _C is None:
         raise ImportError(
             "gsplat2d_rendering._raster._C is not built; run "
@@ -69,14 +70,18 @@ def rasterize(
     if sh_degree > 0 and features_rest.shape[1] < (sh_degree + 1) ** 2 - 1:
         raise ValueError(f"sh_degree={sh_degree} needs {(sh_degree + 1) ** 2 - 1} rest "
                          f"coefficients, features_rest has {features_rest.shape[1]}")
-    ins = [means.float(), quats, log_scales.to(dtype), opacity_logits.to(dtype),
+    if means.dtype not in (torch.float32, torch.float16):
+        means = means.float()
+    if index is not None:
+        index = index.to(device=means.device, dtype=torch.int32).contiguous()
+    ins = [means, quats, log_scales.to(dtype), opacity_logits.to(dtype),
            features_dc.to(dtype), features_rest.to(dtype)]
     ins = [t.contiguous() for t in ins]
     rgb, depth, alpha, normal, median, out8, pairs = _C.rasterize(
         *ins, int(sh_degree), w2c_flat, [float(fx), float(fy), float(cx), float(cy)],
         int(width), int(height), float(near_z), campos_l, bool(lowpass), bool(aux),
         bool(exact_tiles), bool(near_crossing), bool(rgb8), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma)],
-        [float(b) for b in background],
+        [float(b) for b in background], index,
     )
     return RasterOutput(rgb=rgb, depth=depth, alpha=alpha,
                         normal=normal if aux else None, median_depth=median if aux else None,

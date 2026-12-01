@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Narrow-phase filters applied to the already leaf-gathered (or brute-force
-full-model) candidate set, right before activation. Split out of
+"""Narrow-phase filters over the candidate rows that survived the octree
+broad phase (or every row, brute force), right before rasterizing. They
+narrow a row index rather than copying tensors (see leaf_gather.py). Split out of
 rasterizer.py's core render() loop -- the filter list has grown from two
 (culling_narrow_phase, screen_size_culling) to five (+ sparsity, crop-box
 bounds, live opacity threshold), and inlining all of them was pushing that
@@ -37,38 +38,50 @@ _XYZ, _OPACITY, _SCALING, _ROTATION, _FEATURES_DC, _FEATURES_REST = range(6)
 Bounds = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
 
 
+def _narrow(index: torch.Tensor | None, keep: torch.Tensor) -> torch.Tensor:
+    return torch.nonzero(keep, as_tuple=True)[0] if index is None else index[keep]
+
+
 def apply_candidate_filters(
-    raw: tuple[torch.Tensor, ...], camera: Camera, has_leaf_gather: bool, lap: Callable[[str], None], *,
+    fields: tuple[torch.Tensor, ...], index: torch.Tensor | None, camera: Camera,
+    has_leaf_gather: bool, lap: Callable[[str], None], *,
     narrow_phase: bool, margin: float,
     screen_size: bool, min_pixel_radius: float,
     sparsity: int,
     bounds: Bounds | None,
     min_opacity: float,
-) -> tuple[torch.Tensor, ...]:
+) -> torch.Tensor | None:
+    """`fields`: the model's full raw tensors; `index`: the candidate rows
+    (None = all of them). Returns the surviving rows, in order. Each test
+    reads only the fields it needs, at the candidate rows."""
+    def rows(field: torch.Tensor) -> torch.Tensor:
+        return field if index is None else field[index]
+
     if sparsity > 1:
-        raw = tuple(field[::sparsity] for field in raw)
+        n = fields[_XYZ].shape[0]
+        index = (torch.arange(0, n, sparsity, device=fields[_XYZ].device) if index is None
+                 else index[::sparsity])
     lap("sparsity")
 
     if narrow_phase and has_leaf_gather:
-        # Exact per-point frustum test on the already leaf-gathered
-        # candidates (K-sized, not N). Operates on raw (possibly fp16) xyz
-        # upcast just for the test, same reasoning as
-        # GaussianModel.render_fields: touch only the candidates.
-        keep = visible_point_mask_exact_torch(raw[_XYZ].float(), camera.full_proj_transform, margin=margin)
-        raw = tuple(field[keep] for field in raw)
+        # Exact per-point frustum test on the leaf-gathered candidates
+        # (K-sized, not N), positions upcast just for the test.
+        keep = visible_point_mask_exact_torch(rows(fields[_XYZ]).float(), camera.full_proj_transform,
+                                              margin=margin)
+        index = _narrow(index, keep)
     lap("narrow_cull")
 
     if screen_size and has_leaf_gather:
         keep = visible_point_mask_screen_size_torch(
-            raw[_XYZ].float(), torch.exp(raw[_SCALING].float()), camera.world_view_transform,
-            camera.fx, camera.fy, min_pixel_radius=min_pixel_radius,
+            rows(fields[_XYZ]).float(), torch.exp(rows(fields[_SCALING]).float()),
+            camera.world_view_transform, camera.fx, camera.fy, min_pixel_radius=min_pixel_radius,
         )
-        raw = tuple(field[keep] for field in raw)
+        index = _narrow(index, keep)
     lap("screen_size_cull")
 
     if bounds is not None:
-        keep = visible_point_mask_bounds_torch(raw[_XYZ].float(), bounds)
-        raw = tuple(field[keep] for field in raw)
+        keep = visible_point_mask_bounds_torch(rows(fields[_XYZ]).float(), bounds)
+        index = _narrow(index, keep)
     lap("bounds_cull")
 
     if min_opacity > 0.0:
@@ -76,8 +89,8 @@ def apply_candidate_filters(
         # prune_low_opacity -- that one rebuilds the model and invalidates
         # any octree cache built at a different threshold; this is just a
         # mask, safe to change every frame (e.g. a GUI slider).
-        keep = torch.sigmoid(raw[_OPACITY].float().squeeze(-1)) >= min_opacity
-        raw = tuple(field[keep] for field in raw)
+        keep = torch.sigmoid(rows(fields[_OPACITY]).float().squeeze(-1)) >= min_opacity
+        index = _narrow(index, keep)
     lap("opacity_cull")
 
-    return raw
+    return index

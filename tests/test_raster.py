@@ -122,3 +122,25 @@ def test_rejects_three_scales():
     dev[2] = torch.zeros(10, 3, device="cuda")
     with pytest.raises(ValueError):
         rasterize(*dev, 1, w2c=W2C, campos=campos_of(W2C), **CAM)
+
+
+@pytest.mark.parametrize("half", [False, True])
+def test_index_matches_gathered_copy(half):
+    """Rendering rows through `index` must equal rendering gathered copies
+    of those rows, bit for bit (half: every attribute, positions too)."""
+    scene = random_scene(4000, seed=5, scale_range=(-3.0, -1.0))
+    dev = [t.cuda() for t in scene]
+    if half:
+        dev = [t.half() for t in dev]
+    g = torch.Generator().manual_seed(1)
+    idx = torch.randperm(4000, generator=g)[:1500].cuda()
+    kw = dict(w2c=W2C, campos=campos_of(W2C), lowpass=True, aux=True, **CAM)
+    gathered = rasterize(*[t[idx] for t in dev], 1, **kw)
+    indexed = rasterize(*dev, 1, index=idx, **kw)
+    for k in ("rgb", "depth", "alpha", "normal", "median_depth"):
+        assert torch.equal(getattr(gathered, k), getattr(indexed, k)), k
+    assert gathered.num_pairs == indexed.num_pairs
+
+    bad = torch.cat([idx, torch.tensor([-1, 4000, 10**6], device="cuda")])
+    skipped = rasterize(*dev, 1, index=bad, **kw)
+    assert torch.equal(skipped.rgb, indexed.rgb)

@@ -34,6 +34,11 @@ __device__ __forceinline__ float ld<__half>(const __half* p, long long i) {
   return __half2float(p[i]);
 }
 
+__device__ __forceinline__ float ld_dyn(const void* p, DType t, long long i) {
+  return t == DType::F16 ? __half2float(static_cast<const __half*>(p)[i])
+                         : static_cast<const float*>(p)[i];
+}
+
 // Columns of the rotation matrix of a (w,x,y,z) quaternion, normalized here.
 __device__ __forceinline__ void quat_columns(float w, float x, float y, float z, Vec3& c0,
                                              Vec3& c1) {

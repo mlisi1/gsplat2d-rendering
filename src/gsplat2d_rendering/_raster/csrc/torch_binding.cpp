@@ -47,13 +47,15 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
                                      bool aux, bool exact_tiles, bool near_crossing,
                                      bool want_rgb8,
                                      std::vector<double> thresholds,
-                                     std::vector<double> background) {
+                                     std::vector<double> background,
+                                     c10::optional<torch::Tensor> index) {
   TORCH_CHECK(means.is_cuda(), "means must be a CUDA tensor");
   auto dev = means.device();
   c10::cuda::CUDAGuard guard(dev);
   int64_t n = means.size(0);
-  TORCH_CHECK(means.dim() == 2 && means.size(1) == 3 && means.scalar_type() == torch::kFloat32,
-              "means must be float32 [N,3]");
+  TORCH_CHECK(means.dim() == 2 && means.size(1) == 3 &&
+                  (means.scalar_type() == torch::kFloat32 || means.scalar_type() == torch::kFloat16),
+              "means must be float32 or float16 [N,3]");
   TORCH_CHECK(log_scales.dim() == 2 && log_scales.size(1) == 2,
               "log_scales must be [N,2] (the surfel rasterizer takes exactly 2 per splat), got ",
               log_scales.sizes());
@@ -73,8 +75,16 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
     TORCH_CHECK(t->scalar_type() == dt, "all attributes except means must share one dtype");
 
   sr::SurfelInputs in;
+  in.rows = n;
   in.n = (int)n;
-  in.means = means.data_ptr<float>();
+  if (index.has_value() && index->defined()) {
+    check(*index, "index", dev);
+    TORCH_CHECK(index->scalar_type() == torch::kInt32 && index->dim() == 1, "index must be int32 [M]");
+    in.index = index->data_ptr<int32_t>();
+    in.n = (int)index->numel();
+  }
+  in.means = means.data_ptr();
+  in.means_dtype = means.scalar_type() == torch::kFloat16 ? sr::DType::F16 : sr::DType::F32;
   in.quats = quats.data_ptr();
   in.log_scales = log_scales.data_ptr();
   in.opacity_logits = opacity_logits.data_ptr();

@@ -72,20 +72,26 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= in.n) return;
   out.count[i] = 0;
+  long long src = i;
+  if (in.index) {
+    src = in.index[i];
+    if (src < 0 || src >= in.rows) return;
+  }
 
   const float* W = cam.w2c;
-  Vec3 mu = v3(in.means[3 * i], in.means[3 * i + 1], in.means[3 * i + 2]);
+  Vec3 mu = v3(ld_dyn(in.means, in.means_dtype, 3 * src), ld_dyn(in.means, in.means_dtype, 3 * src + 1),
+               ld_dyn(in.means, in.means_dtype, 3 * src + 2));
   Vec3 p = v3(W[0] * mu.x + W[1] * mu.y + W[2] * mu.z + W[3],
               W[4] * mu.x + W[5] * mu.y + W[6] * mu.z + W[7],
               W[8] * mu.x + W[9] * mu.y + W[10] * mu.z + W[11]);
   if (!(p.z > cam.near_z)) return;
 
   const T* op = static_cast<const T*>(in.opacity_logits);
-  float o = 1.f / (1.f + expf(-ld(op, i)));
+  float o = 1.f / (1.f + expf(-ld(op, src)));
   if (!(o >= opt.alpha_min)) return;
 
   const T* q = static_cast<const T*>(in.quats);
-  float qw = ld(q, 4ll * i), qx = ld(q, 4ll * i + 1), qy = ld(q, 4ll * i + 2), qz = ld(q, 4ll * i + 3);
+  float qw = ld(q, 4 * src), qx = ld(q, 4 * src + 1), qy = ld(q, 4 * src + 2), qz = ld(q, 4 * src + 3);
   // A zero or non-finite quaternion has no orientation (e.g. a NaN row a
   // loader zero-filled). Left in, its NaNs would fail every footprint test
   // and bin it to the whole image while drawing nothing.
@@ -99,7 +105,7 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
                W[8] * r1.x + W[9] * r1.y + W[10] * r1.z);
   Vec3 n = cross(tu, tv);
   const T* ls = static_cast<const T*>(in.log_scales);
-  float su = expf(ld(ls, 2ll * i)), sv = expf(ld(ls, 2ll * i + 1));
+  float su = expf(ld(ls, 2 * src)), sv = expf(ld(ls, 2 * src + 1));
   if (!(su > 0.f) || !(sv > 0.f) || !isfinite(su) || !isfinite(sv)) return;
 
   float c = dot(p, n);
@@ -113,14 +119,14 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   const T* dc = static_cast<const T*>(in.features_dc);
   Vec3 rgb;
   if (in.sh_degree < 0) {
-    rgb = v3(ld(dc, 3ll * i), ld(dc, 3ll * i + 1), ld(dc, 3ll * i + 2));
+    rgb = v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
   } else {
     Vec3 dir = v3(mu.x - cam.campos[0], mu.y - cam.campos[1], mu.z - cam.campos[2]);
     dir = scale(dir, rsqrtf(fmaxf(dot(dir, dir), 1e-30f)));
     const T* rest = static_cast<const T*>(in.features_rest);
-    long long rbase = 3ll * in.rest_stride * i;
+    long long rbase = 3ll * in.rest_stride * src;
     rgb = eval_sh(in.sh_degree, dir, [&](int k) {
-      if (k == 0) return v3(ld(dc, 3ll * i), ld(dc, 3ll * i + 1), ld(dc, 3ll * i + 2));
+      if (k == 0) return v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
       long long b = rbase + 3ll * (k - 1);
       return v3(ld(rest, b), ld(rest, b + 1), ld(rest, b + 2));
     });
