@@ -14,8 +14,14 @@ from gsplat2d_rendering._log import info, warning
 from gsplat2d_rendering.culling.octree import Octree, build_octree, load_octree, save_octree
 
 
-def index_cache_path(ply_path: str | Path, opacity_threshold: float = 0.0) -> Path:
-    """<ply_dir>/.gsplat2d_rendering/<ply_stem>[_opacityN].idx.npz
+DEFAULT_LEAF_MAX = 5000
+DEFAULT_MAX_DEPTH = 8
+
+
+def index_cache_path(ply_path: str | Path, opacity_threshold: float = 0.0,
+                     leaf_max: int = DEFAULT_LEAF_MAX,
+                     max_depth: int = DEFAULT_MAX_DEPTH) -> Path:
+    """<ply_dir>/.gsplat2d_rendering/<ply_stem>[_opacityN][_leafN_depthN].idx.npz
 
     `opacity_threshold` changes *which* splats exist (see
     compression.py's prune_low_opacity), not just how they're stored --
@@ -23,17 +29,24 @@ def index_cache_path(ply_path: str | Path, opacity_threshold: float = 0.0) -> Pa
     loaded at a different one (wrong point count, wrong point identities).
     Suffixing the cache filename only when nonzero keeps every existing
     cache built before opacity pruning existed valid and reachable at its
-    original path (opacity_threshold=0.0 is still the default)."""
+    original path (opacity_threshold=0.0 is still the default).
+
+    `leaf_max`/`max_depth` are suffixed the same way, only when not the
+    defaults: a cache built at one leaf size used to be returned for any
+    other, silently, and callers sharing one PLY (several projects) may
+    want different sizes side by side."""
     ply_path = Path(ply_path)
     suffix = f"_opacity{opacity_threshold:g}" if opacity_threshold > 0.0 else ""
+    if (leaf_max, max_depth) != (DEFAULT_LEAF_MAX, DEFAULT_MAX_DEPTH):
+        suffix += f"_leaf{leaf_max}_depth{max_depth}"
     return ply_path.parent / ".gsplat2d_rendering" / f"{ply_path.stem}{suffix}.idx.npz"
 
 
 def load_or_build_octree(
     ply_path: str | Path,
     xyz: np.ndarray,
-    leaf_max: int = 5000,
-    max_depth: int = 8,
+    leaf_max: int = DEFAULT_LEAF_MAX,
+    max_depth: int = DEFAULT_MAX_DEPTH,
     build_index: bool = False,
     compute_lod: bool = False,
     opacity: np.ndarray | None = None,
@@ -75,7 +88,7 @@ def load_or_build_octree(
     # Cache-decision-level messages only, below -- load_octree/build_octree/
     # save_octree already report their own leaf counts/timing themselves
     # (see culling/octree.py), so this function doesn't repeat those figures.
-    cache_path = index_cache_path(ply_path, opacity_threshold)
+    cache_path = index_cache_path(ply_path, opacity_threshold, leaf_max, max_depth)
     if cache_path.is_file():
         octree = load_octree(cache_path)
         if octree.flat_indices.shape[0] != xyz.shape[0]:
