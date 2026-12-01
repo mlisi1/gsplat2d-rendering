@@ -2,46 +2,37 @@
 """ChunkManager: per-frame VRAM/RAM/disk residency for load-time chunk
 streaming of a model too large to load (or keep resident) all at once.
 
-A second, coarser optimization layered *on top of* per-frame octree
-culling (`culling/frustum.py`), not a replacement for it: culling only cuts
-*rasterizer* cost -- the whole point cloud still has to be parsed into host
-RAM and uploaded to VRAM first. Chunk streaming instead partitions a model
-into disk chunks (Octree leaves at chunk-streaming granularity -- much
-coarser than a per-frame culling octree's `leaf_max`, see `fine_octree.py`
-for the fine-grained one this class builds *within* each resident chunk)
-and keeps only chunks near the current camera actually resident in RAM/VRAM
-at all -- the rest stays on disk. Per-frame octree culling keeps working
-unmodified on top of whatever's currently resident.
+A second, coarser optimization on top of per-frame octree culling
+(`culling/frustum.py`), not a replacement: culling only cuts rasterizer
+cost, while the whole model still has to be parsed into RAM and uploaded
+to VRAM. Streaming partitions the model into disk chunks (Octree leaves at
+a much coarser granularity than a culling octree's `leaf_max`; see
+`fine_octree.py` for the culling octree built within each chunk) and keeps
+only chunks near the camera resident. Culling works unmodified on top.
 
-Requires a chunk-contiguous PLY (rows for chunk `i` occupy one contiguous
-byte range) and its manifest (an `Octree` at chunk granularity: AABB + row
-range per chunk) -- producing both is the caller's job (`build_octree` +
-`write_gaussian_model` over the model reordered by the octree's own
-`flat_indices`; see `culling/octree.py`/`io/ply.py`), since the on-disk
-path/naming convention a project uses for these two artifacts is exactly
-the kind of project-specific choice this library stays out of.
+Requires a chunk-contiguous PLY (chunk `i`'s rows are one contiguous byte
+range) and its manifest (an `Octree` at chunk granularity). Producing them
+is the caller's job (`build_octree` + `write_gaussian_model` over the
+model reordered by `flat_indices`), since where a project keeps them is a
+project-specific choice.
 
-**Chunk source data is always CPU-resident, in both tiers -- neither tier
-holds a persistent per-chunk GPU tensor.** A renderer needs one single
-composited model, so per-chunk data has to be concatenated into one tensor
-set before it's useful regardless of tier; keeping each VRAM-tier chunk as
-its own standalone GPU tensor *on top of* that composited copy would mean
-two full copies of the resident working set live in VRAM at once at high
-residency -- measured directly as the cause of an otherwise-unexplained
-"VRAM keeps climbing" report against a model that fits fine loaded whole.
-The only tensor that's ever GPU-resident is the one merged tensor
-`fine_octree.FineOctreeCache.stitch` produces and a caller installs into
-its renderer. A useful side effect: since both tiers are CPU-resident,
-VRAM<->RAM tier reclassification (a chunk crossing from "prefetched" to
-"actually needed" or back) is a synchronous, zero-cost dict move in
-`update()` -- no disk read, no GPU copy, no background thread needed.
+**Chunk source data is CPU-resident in both tiers; no tier holds a
+per-chunk GPU tensor.** A renderer needs one composited model, so chunks
+are concatenated regardless of tier; keeping VRAM-tier chunks as separate
+GPU tensors on top of that copy doubles steady-state VRAM at high
+residency (measured: the cause of a "VRAM keeps climbing" report on a
+model that fits loaded whole). The only GPU tensor is the merged one
+`fine_octree.FineOctreeCache.stitch` produces. As a result, VRAM<->RAM
+reclassification is a synchronous dict move in `update()`, with no disk
+read, GPU copy or thread.
 
-Composes the rest of this package: `adjacency` for the spatial graph,
-`tiers` for the pure residency math, `transitions.TransitionPool` for the
-bounded background disk-read pool, `fine_octree.FineOctreeCache` for the
-per-chunk culling-octree cache/stitch, and `rebuild.RebuildScheduler` for
-the throttled composited-model rebuild. This class's own job is gluing
-those together and owning the two resident-chunk dicts (`_vram`/`_ram`)."""
+Composes the rest of this package: `adjacency` (spatial graph), `tiers`
+(pure residency math), `residency` (the per-frame diff against what is
+resident), `transitions.TransitionPool` (bounded background disk reads),
+`fine_octree.FineOctreeCache` (per-chunk culling octrees and their
+stitch) and `rebuild.RebuildScheduler` (throttled composited-model
+rebuild). This class glues them together and owns the two resident-chunk
+dicts (`_vram`/`_ram`)."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -56,6 +47,7 @@ from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.streaming.adjacency import build_chunk_adjacency, nearest_chunk_id
 from gsplat2d_rendering.streaming.fine_octree import FineOctreeCache
 from gsplat2d_rendering.streaming.rebuild import RebuildScheduler
+from gsplat2d_rendering.streaming.residency import apply_resident_moves, disk_read_candidates
 from gsplat2d_rendering.streaming.tiers import compute_desired_tiers
 from gsplat2d_rendering.streaming.transitions import TransitionPool, spawn_tier_transitions
 
@@ -127,19 +119,13 @@ class ChunkManager:
         self.ram_margin_hops = ram_margin_hops
 
     def set_compression(self, level: int) -> None:
-        """Live compression-level change. Unlike set_margins, this can't
-        leave already-resident chunks alone: their cached tensors are at
-        the *old* level's precision/SH-degree, and
-        `gsplat2d_rendering.concat_gaussian_models` deliberately raises on a
-        mismatched SH degree across inputs -- its own guard against exactly
-        this "chunks from different compression levels" scenario. So this
-        evicts every resident chunk outright (both tiers) and clears the
-        per-chunk fine-octree cache (conservative but correct: fp16
-        rounding could in principle shift a borderline point across an
-        octant boundary, so a stale split isn't safe to keep either) --
-        `update()`'s normal transition machinery then re-reads everything
-        fresh at the new level, exactly like a newly-panned-in chunk that
-        was never seen before."""
+        """Live compression-level change. Unlike set_margins, this evicts
+        every resident chunk (both tiers): their tensors are at the old
+        precision/SH degree, and `concat_gaussian_models` raises on mixed
+        SH degrees. The fine-octree cache is cleared too, since fp16
+        rounding can move a borderline point across an octant boundary.
+        `update()` then re-reads everything at the new level, like chunks
+        never seen before."""
         if level == self.compression_level:
             return
         self.compression_level = level
@@ -248,26 +234,10 @@ class ChunkManager:
         self._last_desired_vram = tiers.strict
         self._last_desired_vram_margin = tiers.margin
 
-        # Instant, synchronous tier reclassification for chunks whose data
-        # is already CPU-resident in the other tier -- no disk I/O, no GPU
-        # copy (chunk source data lives on CPU in both tiers, see module
-        # docstring), so there's no reason to route this through the
-        # background worker pool at all.
-        for cid in list(desired_vram & self._ram.keys()):
-            self._vram[cid] = self._ram.pop(cid)
-        for cid in list((set(self._vram.keys()) - desired_vram) & desired_ram):
-            self._ram[cid] = self._vram.pop(cid)
-
-        # Free, synchronous full-unload: a chunk that fell out of both the
-        # strict frustum and the margin ring needs no thread, just a dict
-        # drop -- GC reclaims its (CPU) tensors. Chunks currently in flight
-        # are excluded since a disk-read worker may be about to land a
-        # result for them.
-        inflight = self._transitions.inflight
-        for cid in set(self._vram.keys()) - desired_vram - desired_ram - inflight:
-            del self._vram[cid]
-        for cid in set(self._ram.keys()) - desired_ram - desired_vram - inflight:
-            del self._ram[cid]
+        # Tier moves and unloads of already-resident chunks are dict
+        # operations, done here synchronously (see residency.py).
+        apply_resident_moves(self._vram, self._ram, desired_vram, desired_ram,
+                             self._transitions.inflight)
 
         self._spawn_needed_transitions(desired_vram, desired_ram)
 
@@ -296,16 +266,10 @@ class ChunkManager:
         update() above, before this is called. VRAM promotions are
         prioritized over RAM prefetch, with at least one slot always
         reserved for RAM demand -- see `spawn_tier_transitions`."""
-        current_vram, current_ram = set(self._vram.keys()), set(self._ram.keys())
-        inflight = self._transitions.inflight
-        vram_candidates = {
-            cid for cid in desired_vram - current_vram - inflight
-            if self._transitions.cooled_down(cid)
-        }
-        ram_candidates = {
-            cid for cid in desired_ram - current_ram - current_vram - inflight
-            if self._transitions.cooled_down(cid)
-        }
+        vram_candidates, ram_candidates = disk_read_candidates(
+            set(self._vram.keys()), set(self._ram.keys()), desired_vram, desired_ram,
+            self._transitions.inflight, self._transitions.cooled_down,
+        )
         spawn_tier_transitions(
             self._transitions, vram_candidates, ram_candidates,
             "to_vram_from_disk", "to_ram_from_disk", tag=self.compression_level,
