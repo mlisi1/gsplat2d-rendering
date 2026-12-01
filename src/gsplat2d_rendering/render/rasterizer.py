@@ -18,12 +18,12 @@ import torch
 from gsplat2d_rendering._log import deprecated, info, verbose
 from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
-from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs
+from gsplat2d_rendering.culling import Octree
 from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.render.candidate_filters import Bounds
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
 from gsplat2d_rendering.render.extras import extract_depth_and_extras
-from gsplat2d_rendering.render.leaf_gather import select_rows, visible_leaves
+from gsplat2d_rendering.render.leaf_gather import leaf_cull_boxes, select_rows, visible_leaves
 from gsplat2d_rendering.render.lod_blend import lod_split, raw_proxy_fields
 from gsplat2d_rendering.render.profiling import Profiler
 
@@ -124,6 +124,7 @@ class SplatRenderer:
         self._node_aabbs_gpu = None
         self._node_offsets_gpu = None
         self._cull_aabbs_gpu = None
+        self._opaque_aabbs_gpu = None
         self._leaf_lengths_gpu = None
         if self._has_octree:
             if int(octree.node_offsets[-1]) != model.num_points:
@@ -131,10 +132,9 @@ class SplatRenderer:
                                  f"model has {model.num_points:,}")
             self._node_aabbs_gpu = torch.from_numpy(octree.node_aabbs).to(device)
             self._node_offsets_gpu = torch.from_numpy(octree.node_offsets).to(device)
-            # Culling tests where splats can draw, not just their centres.
             self._leaf_lengths_gpu = self._node_offsets_gpu[1:] - self._node_offsets_gpu[:-1]
-            self._cull_aabbs_gpu = leaf_reach_aabbs(
-                self._node_aabbs_gpu, self._node_offsets_gpu, model.raw_scaling)
+            self._cull_aabbs_gpu, self._opaque_aabbs_gpu = leaf_cull_boxes(
+                self._node_aabbs_gpu, self._node_offsets_gpu, model)
 
         self._proxy_xyz_gpu = None
         self._proxies_raw = None
@@ -246,7 +246,8 @@ class SplatRenderer:
 
         leaf_vis = None
         if self._has_octree:
-            leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._node_aabbs_gpu, camera,
+            leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._opaque_aabbs_gpu,
+                                      self._node_aabbs_gpu, camera,
                                       lowpass=model.surfel_lowpass, render_mode=render_mode,
                                       point_size=point_size)
         lap("cull")

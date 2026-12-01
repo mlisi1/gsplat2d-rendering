@@ -68,7 +68,8 @@ def scene():
 
 
 def _leaves(r: SplatRenderer, cam) -> torch.Tensor:
-    return visible_leaves(r._cull_aabbs_gpu, r._node_aabbs_gpu, cam, lowpass=r.model.surfel_lowpass,
+    return visible_leaves(r._cull_aabbs_gpu, r._opaque_aabbs_gpu, r._node_aabbs_gpu, cam,
+                          lowpass=r.model.surfel_lowpass,
                           render_mode="gaussian", point_size=0.0)
 
 
@@ -153,6 +154,39 @@ def test_lowpass_blob_past_the_edge_is_kept(lowpass):
     assert culled.num_rendered < m
     if lowpass:
         assert (brute.rgb[:, :, -3:] > 0).any()  # the blobs do reach in
+
+
+def test_disk_mode_keeps_faint_splats_it_makes_opaque():
+    """Faint large splats 0.95-1.25 past the left edge (x = 0, cx = 0): as
+    Gaussians (o = 0.018, reach 1.75 sigma = 0.88) they stay outside, as
+    opaque disks (3.33 sigma = 1.66) they reach in. Per-splat reach boxes,
+    sized by opacity, would cull them in disk mode."""
+    g = torch.Generator().manual_seed(2)
+    n = 1000
+    rand = lambda *shape: torch.rand(*shape, generator=g)
+    k = gs2d.Intrinsics(width=96, height=64, fx=80.0, fy=78.0, cx=0.0, cy=33.0)
+    faint = torch.stack([-0.95 - 0.3 * rand(n), (rand(n) - 0.5) * 6,
+                         torch.full((n,), 10.0)], 1)
+    inside = rand(n, 3) * torch.tensor([4.0, 4.0, 1.0]) + torch.tensor([1, -2, 25])
+    behind = inside * torch.tensor([1.0, 1.0, -1.0])
+    xyz = torch.cat([faint, inside, behind])
+    m = len(xyz)
+    logits = torch.cat([torch.full((n, 1), -4.0), torch.full((2 * n, 1), 2.0)])
+    log_scales = torch.cat([torch.full((n, 2), float(np.log(0.5))), torch.full((2 * n, 2), -4.0)])
+    quats = torch.tensor([1.0, 0.0, 0.0, 0.0]).repeat(m, 1)  # facing the camera
+    model = gs2d.GaussianModel(
+        xyz=xyz.cuda(), raw_opacity=logits.cuda(), raw_scaling=log_scales.cuda(),
+        raw_rotation=quats.cuda(), features_dc=rand(m, 1, 3).cuda(),
+        features_rest=torch.zeros(m, 0, 3, device="cuda"), active_sh_degree=0,
+        surfel_lowpass=False)
+    octree = _octree(model)
+    cam = gs2d.Camera.from_w2c(np.eye(3), np.zeros(3), k)
+    for mode in ("gaussian", "disk"):
+        brute = _render(SplatRenderer(model), cam, render_mode=mode)
+        culled = _render(SplatRenderer(model, octree=octree), cam, render_mode=mode)
+        assert_same(brute, culled)
+        assert culled.num_rendered < m
+    assert (brute.rgb[:, :, :2] > 0).any()  # the disks do reach in
 
 
 @pytest.mark.parametrize("cam", range(len(CAMS)))

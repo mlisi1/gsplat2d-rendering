@@ -129,6 +129,18 @@ def test_reach_boxes_contain_every_drawn_disc():
     logits = torch.tensor([[3.0], [-10.0], [3.0], [3.0]])  # splat 1: below alpha_min
     log_scales = torch.log(torch.tensor([[0.1, 0.2], [5.0, 5.0], [0.1, 0.1], [1.0, 1.0]]))
     boxes = splat_reach_aabbs(torch.tensor([0, 2, 3, 4]), xyz, logits, log_scales)
-    r0 = float(2 * np.log(torch.sigmoid(torch.tensor(3.0)).item() * 255)) ** 0.5 * 0.2
+    r0 = 1.001 * float(2 * np.log(torch.sigmoid(torch.tensor(3.0)).item() * 255)) ** 0.5 * 0.2
     assert torch.allclose(boxes[0], torch.tensor([-r0, -r0, -r0, 1, r0, r0], dtype=torch.float32), atol=1e-6)
     assert torch.isinf(boxes[2]).all()  # only a degenerate splat: an empty box
+
+
+def test_reach_boxes_batching_changes_nothing():
+    g = torch.Generator().manual_seed(4)
+    offsets = torch.cat([torch.zeros(1, dtype=torch.int64),
+                         torch.randint(0, 40, (300,), generator=g).cumsum(0)])
+    n = int(offsets[-1])
+    args = (torch.randn(n, 3, generator=g), torch.randn(n, 1, generator=g),
+            torch.randn(n, 2, generator=g) - 3)
+    whole = splat_reach_aabbs(offsets, *args, batch_rows=n + 1)
+    for batch in (1, 7, 500):
+        assert torch.equal(whole, splat_reach_aabbs(offsets, *args, batch_rows=batch))

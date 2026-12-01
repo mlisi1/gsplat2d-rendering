@@ -102,26 +102,45 @@ def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
 
 def splat_reach_aabbs(node_offsets: torch.Tensor, xyz: torch.Tensor,
                       opacity_logits: torch.Tensor, log_scales: torch.Tensor,
-                      alpha_min: float = 1.0 / 255.0) -> torch.Tensor:
+                      alpha_min: float = 1.0 / 255.0, batch_rows: int = 1 << 20) -> torch.Tensor:
     """[L, 6] per-leaf boxes that every splat's drawn disc fits in: the
     union of each splat's centre +- its own reach, sqrt(2 ln(o/alpha_min))
     standard deviations of its larger scale. Exact like `leaf_reach_aabbs`
     but tighter, since one large or opaque splat no longer grows its whole
-    leaf; it needs every splat, so it suits boxes computed once and stored
-    (`Octree.reach_aabbs`, e.g. a chunk-streaming manifest). The low-pass
+    leaf (10-16% fewer splats past leaf culling on real models). It needs
+    every splat: SplatRenderer computes it once per model, a chunk
+    manifest stores it (`Octree.reach_aabbs`). The low-pass
     blob is not included: it has a fixed pixel size (`lowpass_pad_ndc`).
     Rows must be in leaf-contiguous order. Splats the kernel culls as
     degenerate are left out; a leaf with none left gets an empty box,
-    which no frustum test passes."""
+    which no frustum test passes. Works through ~`batch_rows` rows at a
+    time, whole leaves each, to bound the temporary memory (~45 B/row)."""
+    offsets = node_offsets.to(device="cpu", dtype=torch.int64)
+    parts, leaf = [], 0
+    while leaf < len(offsets) - 1:
+        # At least one leaf per batch, however large.
+        end = max(int(torch.searchsorted(offsets, offsets[leaf] + batch_rows, right=True)) - 1,
+                  leaf + 1)
+        lo, hi = int(offsets[leaf]), int(offsets[end])
+        parts.append(_reach_boxes(offsets[leaf:end + 1] - lo, xyz[lo:hi], opacity_logits[lo:hi],
+                                  log_scales[lo:hi], alpha_min))
+        leaf = end
+    if not parts:
+        return xyz.new_zeros((0, 6), dtype=torch.float32)
+    return torch.cat(parts)
+
+
+def _reach_boxes(offsets, xyz, opacity_logits, log_scales, alpha_min):
     xyz = xyz.float()
     o = torch.sigmoid(opacity_logits.float().reshape(-1))
-    reach = (torch.sqrt(2.0 * torch.log(o / alpha_min).clamp_min(0.0))
+    # 1.001: rounding slack against the kernel's own (log-space) alpha test.
+    reach = (1.001 * torch.sqrt(2.0 * torch.log(o / alpha_min).clamp_min(0.0))
              * log_scales.float().amax(dim=-1).exp()).unsqueeze(1)
     ok = (torch.isfinite(xyz).all(dim=1) & torch.isfinite(reach[:, 0])).unsqueeze(1)
     inf = torch.tensor(float("inf"), device=xyz.device)
     lo = torch.where(ok, xyz - reach, inf)
     hi = torch.where(ok, xyz + reach, -inf)
-    lengths = (node_offsets[1:] - node_offsets[:-1]).to(device=xyz.device, dtype=torch.int64)
+    lengths = (offsets[1:] - offsets[:-1]).to(xyz.device)
     seg = lambda t, op: torch.segment_reduce(t, op, lengths=lengths, axis=0, unsafe=True,
                                              initial=float("inf") if op == "min" else -float("inf"))
     return torch.cat([seg(lo, "min"), seg(hi, "max")], dim=1)
