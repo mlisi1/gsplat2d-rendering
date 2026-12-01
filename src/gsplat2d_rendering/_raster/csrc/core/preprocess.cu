@@ -115,24 +115,6 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   }
   Vec3 au = scale(tu, 1.f / su), av = scale(tv, 1.f / sv);
 
-  // Colour.
-  const T* dc = static_cast<const T*>(in.features_dc);
-  Vec3 rgb;
-  if (in.sh_degree < 0) {
-    rgb = v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
-  } else {
-    Vec3 dir = v3(mu.x - cam.campos[0], mu.y - cam.campos[1], mu.z - cam.campos[2]);
-    dir = scale(dir, rsqrtf(fmaxf(dot(dir, dir), 1e-30f)));
-    const T* rest = static_cast<const T*>(in.features_rest);
-    long long rbase = 3ll * in.rest_stride * src;
-    rgb = eval_sh(in.sh_degree, dir, [&](int k) {
-      if (k == 0) return v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
-      long long b = rbase + 3ll * (k - 1);
-      return v3(ld(rest, b), ld(rest, b + 1), ld(rest, b + 2));
-    });
-    rgb = v3(fmaxf(rgb.x + 0.5f, 0.f), fmaxf(rgb.y + 0.5f, 0.f), fmaxf(rgb.z + 0.5f, 0.f));
-  }
-
   // Footprint. The fragment weight o*exp(-rho/2) drops below alpha_min
   // exactly outside rho = r2.
   float r2 = 2.f * logf(o / opt.alpha_min);
@@ -176,6 +158,25 @@ __global__ void preprocess_kernel(SurfelInputs in, SurfelCamera cam, SurfelOptio
   int iy0 = (int)fmaxf(ceilf(y_lo), 0.f), iy1 = (int)fminf(floorf(y_hi), (float)(H_px - 1));
   if (ix0 > ix1 || iy0 > iy1) return;
   int4 box = make_int4(ix0, iy0, ix1, iy1), rect = tile_rect(box);
+
+  // Colour, only for splats that land on screen: the SH coefficients are
+  // most of the bytes this kernel reads.
+  const T* dc = static_cast<const T*>(in.features_dc);
+  Vec3 rgb;
+  if (in.sh_degree < 0) {
+    rgb = v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
+  } else {
+    Vec3 dir = v3(mu.x - cam.campos[0], mu.y - cam.campos[1], mu.z - cam.campos[2]);
+    dir = scale(dir, rsqrtf(fmaxf(dot(dir, dir), 1e-30f)));
+    const T* rest = static_cast<const T*>(in.features_rest);
+    long long rbase = 3ll * in.rest_stride * src;
+    rgb = eval_sh(in.sh_degree, dir, [&](int k) {
+      if (k == 0) return v3(ld(dc, 3 * src), ld(dc, 3 * src + 1), ld(dc, 3 * src + 2));
+      long long b = rbase + 3ll * (k - 1);
+      return v3(ld(rest, b), ld(rest, b + 1), ld(rest, b + 2));
+    });
+    rgb = v3(fmaxf(rgb.x + 0.5f, 0.f), fmaxf(rgb.y + 0.5f, 0.f), fmaxf(rgb.z + 0.5f, 0.f));
+  }
 
   out.rec[4 * i + 0] = make_float4(au.x, au.y, au.z, dot(p, au));
   out.rec[4 * i + 1] = make_float4(av.x, av.y, av.z, dot(p, av));
