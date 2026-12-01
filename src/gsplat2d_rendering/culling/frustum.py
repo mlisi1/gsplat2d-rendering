@@ -20,24 +20,28 @@ from __future__ import annotations
 import torch
 
 
-def _frustum_planes(full_proj_transform: torch.Tensor):
+def _frustum_planes(full_proj_transform: torch.Tensor, pad_ndc: tuple[float, float] = (0.0, 0.0)):
     m = full_proj_transform
+    wx, wy = (1.0 + pad_ndc[0]) * m[:, 3], (1.0 + pad_ndc[1]) * m[:, 3]
     planes = torch.stack([
-        m[:, 0] + m[:, 3],  # left
-        m[:, 3] - m[:, 0],  # right
-        m[:, 1] + m[:, 3],  # bottom
-        m[:, 3] - m[:, 1],  # top
-        m[:, 2],            # near
+        m[:, 0] + wx,  # left
+        wx - m[:, 0],  # right
+        m[:, 1] + wy,  # bottom
+        wy - m[:, 1],  # top
+        m[:, 2],       # near
     ], dim=0)
     return planes[:, :3], planes[:, 3]  # normals [5,3], d_vals [5]
 
 
-def visible_leaf_mask_torch(node_aabbs: torch.Tensor, full_proj_transform: torch.Tensor) -> torch.Tensor:
+def visible_leaf_mask_torch(node_aabbs: torch.Tensor, full_proj_transform: torch.Tensor,
+                            pad_ndc: tuple[float, float] = (0.0, 0.0)) -> torch.Tensor:
     """Gribb-Hartmann p-vertex test, vectorized over all leaves -> [L] bool,
     entirely in torch on `full_proj_transform`'s own device. `node_aabbs`
     must already be a torch tensor on that device. This is the frustum
-    broad-phase test -- see module docstring."""
-    normals, d_vals = _frustum_planes(full_proj_transform)
+    broad-phase test -- see module docstring. `pad_ndc`: (x, y) widening
+    of the side planes in NDC units (2 / width per pixel), for footprints
+    with a fixed pixel size such as the low-pass blob (`lowpass_pad_ndc`)."""
+    normals, d_vals = _frustum_planes(full_proj_transform, pad_ndc)
 
     aabb_min = node_aabbs[:, :3]
     aabb_max = node_aabbs[:, 3:]
@@ -51,6 +55,22 @@ def visible_leaf_mask_torch(node_aabbs: torch.Tensor, full_proj_transform: torch
 # Reach of a splat in standard deviations: o * exp(-rho/2) >= 1/255 needs
 # rho <= 2 ln(255 o) <= 2 ln 255, the rasterizer's default alpha_min cutoff.
 SPLAT_REACH_SIGMAS = 3.33
+# The low-pass blob's radius at full opacity, in pixels: sqrt(ln 255), plus
+# half a pixel since pixels are sampled at their centres (as splat_reach).
+LOWPASS_BLOB_PIXELS = SPLAT_REACH_SIGMAS * 0.70710678 + 0.5
+
+
+def lowpass_pad_ndc(width: int, height: int) -> tuple[float, float]:
+    """`visible_leaf_mask_torch`'s pad for low-pass models. A blob has a
+    fixed pixel size, so a tiny splat centred just outside the image still
+    draws inside it, however far away; no world-space growth of the leaf
+    boxes covers that at every depth."""
+    return 2.0 * LOWPASS_BLOB_PIXELS / width, 2.0 * LOWPASS_BLOB_PIXELS / height
+
+
+def padded_aabbs(node_aabbs: torch.Tensor, pad: float) -> torch.Tensor:
+    """Leaf boxes grown by `pad` world units on every side."""
+    return torch.cat([node_aabbs[:, :3] - pad, node_aabbs[:, 3:] + pad], dim=1)
 
 
 def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
@@ -66,8 +86,8 @@ def leaf_reach_aabbs(node_aabbs: torch.Tensor, node_offsets: torch.Tensor,
     lengths = (node_offsets[1:] - node_offsets[:-1]).to(torch.int64)
     largest = log_scales.float().amax(dim=1).exp()
     reach = torch.segment_reduce(largest, "max", lengths=lengths, unsafe=True, initial=0.0)
-    pad = (SPLAT_REACH_SIGMAS * reach.clamp_min(0.0)).to(node_aabbs.dtype).unsqueeze(1)
-    return torch.cat([node_aabbs[:, :3] - pad, node_aabbs[:, 3:] + pad], dim=1)
+    return padded_aabbs(node_aabbs, (SPLAT_REACH_SIGMAS * reach.clamp_min(0.0))
+                        .to(node_aabbs.dtype).unsqueeze(1))
 
 
 def splat_reach(xyz: torch.Tensor, log_scales: torch.Tensor, opacity_logits: torch.Tensor,

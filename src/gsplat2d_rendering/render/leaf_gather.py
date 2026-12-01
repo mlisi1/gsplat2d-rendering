@@ -21,8 +21,27 @@ from typing import Callable
 
 import torch
 
+from gsplat2d_rendering.culling.frustum import (
+    SPLAT_REACH_SIGMAS,
+    lowpass_pad_ndc,
+    padded_aabbs,
+    visible_leaf_mask_torch,
+)
 from gsplat2d_rendering.render.candidate_filters import apply_candidate_filters
 from gsplat2d_rendering.render.lod_blend import append_proxies
+
+
+def visible_leaves(reach_aabbs: torch.Tensor, node_aabbs: torch.Tensor, camera, *,
+                   lowpass: bool, render_mode: str, point_size: float) -> torch.Tensor:
+    """[L] bool: leaves with any splat the kernel can draw from `camera`.
+    `reach_aabbs` are leaf boxes grown by the trained scales
+    (`leaf_reach_aabbs`); point mode replaces every scale with
+    `point_size`, which may be larger, so it grows the centre boxes by that
+    instead. Low-pass blobs widen the frustum by their pixel radius."""
+    if render_mode == "point":
+        reach_aabbs = padded_aabbs(node_aabbs, SPLAT_REACH_SIGMAS * point_size)
+    pad = lowpass_pad_ndc(camera.width, camera.height) if lowpass else (0.0, 0.0)
+    return visible_leaf_mask_torch(reach_aabbs, camera.full_proj_transform, pad)
 
 
 def leaf_row_index(node_offsets: torch.Tensor, leaf_mask: torch.Tensor) -> torch.Tensor:
@@ -56,6 +75,10 @@ def select_rows(model, leaf_fine, leaf_coarse, node_offsets, leaf_lengths, proxi
     """`filters`: apply_candidate_filters' keyword options."""
     fields = (model.xyz, model.raw_opacity, model.raw_scaling,
               model.raw_rotation, model.features_dc, model.features_rest)
+    if render_mode != "gaussian":
+        # Their reach tests use the trained scale and opacity, which these
+        # modes override.
+        filters = {**filters, "narrow_phase": False, "screen_size": False}
     coarse = leaf_coarse is not None and bool(leaf_coarse.any())
     filtered = (filters["sparsity"] > 1 or filters["bounds"] is not None
                 or filters["min_opacity"] > 0.0 or (

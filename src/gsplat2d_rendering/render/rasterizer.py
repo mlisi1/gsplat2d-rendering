@@ -18,12 +18,12 @@ import torch
 from gsplat2d_rendering._log import deprecated, info, verbose
 from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
-from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs, visible_leaf_mask_torch
+from gsplat2d_rendering.culling import Octree, leaf_reach_aabbs
 from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.render.candidate_filters import Bounds
 from gsplat2d_rendering.render.display_modes import RenderMode, apply_render_mode
 from gsplat2d_rendering.render.extras import extract_depth_and_extras
-from gsplat2d_rendering.render.leaf_gather import select_rows
+from gsplat2d_rendering.render.leaf_gather import select_rows, visible_leaves
 from gsplat2d_rendering.render.lod_blend import lod_split, raw_proxy_fields
 from gsplat2d_rendering.render.profiling import Profiler
 
@@ -246,7 +246,9 @@ class SplatRenderer:
 
         leaf_vis = None
         if self._has_octree:
-            leaf_vis = visible_leaf_mask_torch(self._cull_aabbs_gpu, camera.full_proj_transform)
+            leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._node_aabbs_gpu, camera,
+                                      lowpass=model.surfel_lowpass, render_mode=render_mode,
+                                      point_size=point_size)
         lap("cull")
 
         leaf_fine, leaf_coarse = lod_split(
