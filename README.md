@@ -109,6 +109,10 @@ Three independent techniques, each opt-in and each with a real cost/quality
 tradeoff — tune against your own scene, none of the defaults below are
 universally correct:
 
+- **Measuring:** `tools/bench.py MODEL.ply --orbit 5` (or `--cameras
+  eval_cameras.json`) ablates these options on your own model: time per
+  frame, splats, image PSNR against brute force. Whether an option pays
+  depends on the scene and camera.
 - **Octree culling** (`culling_enabled=True` + an `Octree`): only fetches
   and rasterizes splats whose octree leaf intersects the view frustum.
   `leaf_max` (see `build_octree`) is the key knob — bigger leaves mean
