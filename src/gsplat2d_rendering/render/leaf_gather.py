@@ -99,7 +99,10 @@ def select_rows(model, leaf_vis, node_offsets, leaf_lengths, camera,
     if leaf_vis is not None and not (filtered or render_mode != "gaussian"):
         return Selection(fields, None, (node_offsets, leaf_vis), _async_count(leaf_lengths, leaf_vis))
 
-    index = leaf_row_index(node_offsets, leaf_vis) if leaf_vis is not None else None
+    index = None
+    if leaf_vis is not None:
+        index = leaf_row_index(node_offsets, leaf_vis)
+        lap("leaf_index")
     index = apply_candidate_filters(fields, index, camera, has_leaf_gather=leaf_vis is not None,
                                     lap=lap, **filters)
     if render_mode != "gaussian":
