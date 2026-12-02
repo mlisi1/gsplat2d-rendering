@@ -102,6 +102,18 @@ point. It defaults to the image centre, with pixel `(i, j)` centred at
   Measured, it is a poor trade: 2 is 8-22% faster at 29-38 dB against the
   default, 3 saves little and still costs 37 dB on a model with many
   sub-pixel splats.
+- **`supersample=k`** (`Renderer` only): renders k×k samples per pixel and
+  reduces them on the GPU. It cuts aliasing and frame-to-frame shimmer on
+  detail finer than a pixel, at roughly k² times the raster work. Colour
+  and alpha are box means. Depth is the nearest sub-sample that hit
+  anything, not a mean, so depth edges get no in-between "flying" pixels;
+  normal and median depth come from that same sub-sample. Measured
+  against 4×4, worst view (2×: 2.1–2.6× the frame time, 3×: 4–5×):
+
+  | | native | 2× | 3× |
+  |---|---|---|---|
+  | Crosslab, 1280×720 orbit | 49.8 dB, 5.8 ms | 65.4 dB, 12.2 ms | 72.7 dB, 23.2 ms |
+  | bonsai, 1559×1039 eval views | 40.3 dB, 5.6 ms | 53.6 dB, 14.8 ms | 64.6 dB, 28.2 ms |
 - **`near_crossing`**: draws the in-front part of discs that cross the near
   plane. Off by default: the previous renderer never drew them, and each
   one costs a whole-image footprint.
@@ -268,6 +280,7 @@ src/gsplat2d_rendering/
 ├── render/
 │   ├── rasterizer.py       SplatRenderer: culling/filters around the rasterizer
 │   ├── leaf_gather.py      Visible leaves and how their rows reach the kernel
+│   ├── supersample.py      k×k supersampling: finer camera, GPU reduction
 │   └── pipeline.py         Renderer: Camera in, RGB/depth numpy arrays out
 └── streaming/              Load-time chunk streaming for scenes too large to load whole
     ├── manager.py           ChunkManager: the public entry point, composes the below

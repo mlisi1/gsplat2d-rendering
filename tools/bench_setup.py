@@ -33,6 +33,10 @@ CONFIGS: dict[str, tuple[dict, dict]] = {
     "leaf50k": ({}, {"octree": {"leaf_max": 50000}}),
     "max_sigma2": ({}, {"max_sigma": 2.0}),
     "max_sigma2.5": ({}, {"max_sigma": 2.5}),
+    # Supersampling: put ss4 first to use it as the anti-aliased reference.
+    "ss2": ({}, {"octree": True, "supersample": 2}),
+    "ss3": ({}, {"octree": True, "supersample": 3}),
+    "ss4": ({}, {"octree": True, "supersample": 4}),
 }
 DEFAULT_CONFIGS = "brute,culled,fast_sort,fp16,max_sigma3"
 

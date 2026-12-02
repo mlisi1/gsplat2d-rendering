@@ -34,6 +34,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gsplat2d_rendering as gs2d  # noqa: E402
+from gsplat2d_rendering.render.supersample import supersample_camera  # noqa: E402
 from bench_setup import CONFIGS, DEFAULT_CONFIGS, eval_cameras, orbit_cameras, psnr  # noqa: E402
 
 
@@ -115,7 +116,10 @@ def run_config(name, renderer, cams, reps, ref, kernels):
     images, splats, pairs = [], 0, 0
     with torch.no_grad():
         for c in cams:
-            out = renderer._rasterizer.render(c)
+            k = renderer.supersample
+            out = renderer._rasterizer.render(supersample_camera(c, k) if k > 1 else c)
+            if k > 1:
+                out = renderer._reduce(out, k)
             images.append(torch.cat([out.rgb, out.depth[None]]).cpu())
             splats += out.num_rendered
             pairs += out.num_pairs

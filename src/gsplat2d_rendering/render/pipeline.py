@@ -16,7 +16,8 @@ from gsplat2d_rendering.culling import Octree
 from gsplat2d_rendering.model import GaussianModel
 from gsplat2d_rendering.render.candidate_filters import Bounds
 from gsplat2d_rendering.render.display_modes import RenderMode
-from gsplat2d_rendering.render.rasterizer import SplatRenderer
+from gsplat2d_rendering.render.rasterizer import RenderOutput, SplatRenderer
+from gsplat2d_rendering.render import supersample as ss
 
 
 @dataclass
@@ -63,9 +64,17 @@ class Renderer:
                  culling_margin: float = 0.0, screen_size_culling: bool = False,
                  screen_size_min_pixels: float = 1.0, with_extras: bool = False,
                  exact_tiles: bool = False, max_sigma: float = 0.0,
-                 near_crossing: bool = False, fast_sort: bool = False):
+                 near_crossing: bool = False, fast_sort: bool = False,
+                 supersample: int = 1):
+        """`supersample=k` renders k x k samples per pixel and reduces them
+        on the GPU (render/supersample.py): less aliasing and shimmer on
+        sub-pixel detail, for roughly k^2 times the raster work. Depth
+        is the nearest hit, not a mean. 1 (default) renders as before."""
+        if int(supersample) != supersample or supersample < 1:
+            raise ValueError(f"supersample must be a positive integer, got {supersample}")
         self.device = device
         self.with_depth = with_depth
+        self.supersample = int(supersample)
         self._rasterizer = SplatRenderer(
             model, device=device, octree=octree, culling_enabled=culling_enabled,
             culling_narrow_phase=culling_narrow_phase,
@@ -110,12 +119,16 @@ class Renderer:
         -- forwarded straight through."""
         import torch
 
+        k = self.supersample
         with torch.no_grad():
             output = self._rasterizer.render(
-                camera, render_mode=render_mode, point_size=point_size, sparsity=sparsity,
+                ss.supersample_camera(camera, k) if k > 1 else camera,
+                render_mode=render_mode, point_size=point_size, sparsity=sparsity,
                 bounds=bounds, min_opacity=min_opacity, depth_ratio=depth_ratio,
-                want_rgb8=True,
+                want_rgb8=k == 1,
             )
+            if k > 1:
+                output = self._reduce(output, k)
             depth = output.depth if self.with_depth else None
             rgb, depth, alpha, normal, middepth = _to_host(
                 [output.rgb8, depth, output.alpha, output.normal, output.middepth])
@@ -125,3 +138,20 @@ class Renderer:
             rgb=rgb, depth=depth, num_rendered=output.num_rendered,
             alpha=alpha, normal=normal, middepth=middepth,
         )
+
+    def _reduce(self, out: RenderOutput, k: int) -> RenderOutput:
+        extras = out.normal is not None
+        depth, idx = None, None
+        if extras:
+            depth, idx = ss.nearest_hit(out.depth, k, with_index=True)
+        elif self.with_depth:
+            depth = ss.nearest_hit(out.depth, k)
+        reduced = RenderOutput(
+            rgb=ss.downsample_mean(out.rgb, k), depth=depth, num_rendered=out.num_rendered,
+            alpha=None if out.alpha is None else ss.downsample_mean(out.alpha, k),
+            normal=None if not extras else ss.take_sample(out.normal, idx),
+            middepth=None if out.middepth is None else ss.take_sample(out.middepth, idx),
+            num_pairs=out.num_pairs)
+        reduced.rgb8 = ss.to_rgb8(reduced.rgb)
+        self._rasterizer.profiler.lap("supersample")
+        return reduced
