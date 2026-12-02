@@ -139,7 +139,7 @@ universally correct:
   time — on real trained models this is often a majority of all splats.
 
 Every technique above is documented in more depth in its own module's
-docstring (`culling/octree.py`, `lod.py`, `compression.py`).
+docstring (`culling/octree.py`, `compression.py`).
 
 Deprecated (they still work, and warn once): `exact_tiles` is ignored, it
 no longer saved time. `culling_narrow_phase` and `screen_size_culling`
@@ -263,7 +263,6 @@ src/gsplat2d_rendering/
 │   ├── octree.py          Octree: build / save / load
 │   ├── frustum.py         GPU-native frustum + screen-size visibility tests
 │   └── cache.py           On-disk octree index cache wrapper
-├── lod.py                 Per-leaf moment-matched proxy splats (for a caller's own LOD)
 ├── _raster/                The surfel rasterizer: CUDA core (no torch) + torch binding
 │                           (math and provenance: docs/rasterizer.md)
 ├── render/

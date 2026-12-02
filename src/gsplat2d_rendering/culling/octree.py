@@ -30,24 +30,10 @@ class Octree:
     node_offsets: np.ndarray   # [L+1] int64, into flat_indices
     flat_indices: np.ndarray   # [N] int64, permutation of point indices, leaf-ordered
 
-    # Per-leaf proxies (lod.py's build_leaf_proxies): one merged "proxy"
-    # Gaussian per leaf, for a caller's own LOD (the renderer has none).
-    # None unless the index was built with compute_lod enabled -- an older
-    # cached index without these fields degrades gracefully to "LOD
-    # unavailable", not an error.
-    proxy_xyz: np.ndarray | None = None              # [L, 3], world position
-    proxy_scale: np.ndarray | None = None            # [L, 2 or 3], already activated (world units)
-    proxy_rotation: np.ndarray | None = None         # [L, 4], normalized quaternion (w, x, y, z)
-    proxy_opacity: np.ndarray | None = None          # [L, 1], already activated ([0, 1])
-    proxy_features_dc: np.ndarray | None = None      # [L, 1, 3], raw SH-DC space (pre C0/+0.5)
     # [L, 6] boxes every leaf's splats draw within (frustum.splat_reach_aabbs),
     # for culling without the splats at hand, e.g. a chunk-streaming
     # manifest. None unless the caller computed and attached them.
     reach_aabbs: np.ndarray | None = None
-
-    @property
-    def has_lod(self) -> bool:
-        return self.proxy_xyz is not None
 
 
 def build_octree(xyz: np.ndarray, leaf_max: int = 5000, max_depth: int = 8,
@@ -137,14 +123,6 @@ def save_octree(path: str | Path | object, octree: Octree) -> None:
         node_offsets=octree.node_offsets,
         flat_indices=octree.flat_indices,
     )
-    if octree.has_lod:
-        kwargs.update(
-            proxy_xyz=octree.proxy_xyz,
-            proxy_scale=octree.proxy_scale,
-            proxy_rotation=octree.proxy_rotation,
-            proxy_opacity=octree.proxy_opacity,
-            proxy_features_dc=octree.proxy_features_dc,
-        )
     if octree.reach_aabbs is not None:
         kwargs.update(reach_aabbs=octree.reach_aabbs)
     target = path if hasattr(path, "write") else str(path)
@@ -154,18 +132,13 @@ def save_octree(path: str | Path | object, octree: Octree) -> None:
 
 
 def load_octree(path: str | Path | object) -> Octree:
-    """See save_octree's docstring re: file-like `path`."""
+    """See save_octree's docstring re: file-like `path`. Caches written
+    before LOD was removed still load; their proxy_* arrays are ignored."""
     data = np.load(path if hasattr(path, "read") else str(path))
-    has_lod = "proxy_xyz" in data.files
     octree = Octree(
         node_aabbs=data["node_aabbs"],
         node_offsets=data["node_offsets"],
         flat_indices=data["flat_indices"],
-        proxy_xyz=data["proxy_xyz"] if has_lod else None,
-        proxy_scale=data["proxy_scale"] if has_lod else None,
-        proxy_rotation=data["proxy_rotation"] if has_lod else None,
-        proxy_opacity=data["proxy_opacity"] if has_lod else None,
-        proxy_features_dc=data["proxy_features_dc"] if has_lod else None,
         reach_aabbs=data["reach_aabbs"] if "reach_aabbs" in data.files else None,
     )
     dest = getattr(path, "name", path)

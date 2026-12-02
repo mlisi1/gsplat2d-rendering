@@ -200,8 +200,7 @@ def visible_point_mask_screen_size_torch(
     focal_x: float, focal_y: float, cutoff: float = 3.0, min_pixel_radius: float = 1.0,
 ) -> torch.Tensor:
     """Screen-size estimate: keeps points whose radius, focal * cutoff *
-    larger scale / depth, is at least `min_pixel_radius` pixels. Used with
-    cutoff=1.0 for leaf-level LOD decisions on a leaf's centre/radius. For
+    larger scale / depth, is at least `min_pixel_radius` pixels. For
     splats, prefer `splat_reach`'s pixel radius: this estimate ignores
     opacity and the low-pass blob, which keeps sub-pixel splats ~2 px wide.
     Points behind the camera are kept: that is frustum culling's job."""

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Quaternion <-> rotation-matrix helpers shared by camera.py and lod.py.
+"""Quaternion <-> rotation-matrix helpers for camera/pose math.
 
 Quaternion order is (x, y, z, w) throughout this module -- the common
 robotics/graphics convention (matches e.g. geometry_msgs/Quaternion, Eigen's
