@@ -172,6 +172,16 @@ Crosslab culled 5.93 → 6.21 ms. Most splats are a pixel or two across,
 so the box already rejects nearly every patch the ellipse would, and
 the extra load per staged splat costs more than the few skips save.
 
+### Coalesced SH loads (not attempted, measured first)
+
+Each preprocess thread reads its splat's 45 SH-rest floats as scalar
+loads, 180 bytes apart across a warp. Bound, 2026-12-02 (5M splats, SH 3,
+1280×720 orbit): rendering at SH degree 0 instead of 3 saves 0.95 ms of
+preprocess, for ~304 MB of SH-rest data per frame (~1.7M on-screen
+splats × 180 B). That is ~320 GB/s, the same as a device-to-device copy
+on this GPU (315 GB/s): the L1 already merges the strided loads, and
+there is nothing left to recover.
+
 ## Binning and raster
 
 1. Preprocess writes 64-byte records `(a_u,b_u) (a_v,b_v) (n,c) (rgb,log o)`,
