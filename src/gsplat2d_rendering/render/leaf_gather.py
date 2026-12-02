@@ -83,19 +83,14 @@ class Selection:
     count: tuple | None                   # (_async_count result) when row_ranges is set
 
 
-def select_rows(model, leaf_vis, node_offsets, leaf_lengths, camera,
+def select_rows(model, leaf_vis, node_offsets, leaf_lengths,
                 lap: Callable[[str], None], *, render_mode: str, **filters) -> Selection:
     """`leaf_vis`: visible leaves, or None without culling. `filters`:
     apply_candidate_filters' keyword options."""
     fields = (model.xyz, model.raw_opacity, model.raw_scaling,
               model.raw_rotation, model.features_dc, model.features_rest)
-    if render_mode != "gaussian":
-        # Their reach tests use the trained scale and opacity, which these
-        # modes override.
-        filters = {**filters, "narrow_phase": False, "screen_size": False}
     filtered = (filters["sparsity"] > 1 or filters["bounds"] is not None
-                or filters["min_opacity"] > 0.0 or (
-                    leaf_vis is not None and (filters["narrow_phase"] or filters["screen_size"])))
+                or filters["min_opacity"] > 0.0)
     if leaf_vis is not None and not (filtered or render_mode != "gaussian"):
         return Selection(fields, None, (node_offsets, leaf_vis), _async_count(leaf_lengths, leaf_vis))
 
@@ -103,8 +98,7 @@ def select_rows(model, leaf_vis, node_offsets, leaf_lengths, camera,
     if leaf_vis is not None:
         index = leaf_row_index(node_offsets, leaf_vis)
         lap("leaf_index")
-    index = apply_candidate_filters(fields, index, camera, has_leaf_gather=leaf_vis is not None,
-                                    lap=lap, **filters)
+    index = apply_candidate_filters(fields, index, lap=lap, **filters)
     if render_mode != "gaussian":
         raw = fields if index is None else tuple(f[index] for f in fields)
         return Selection(raw, None, None, None)

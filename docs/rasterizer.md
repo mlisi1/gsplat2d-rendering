@@ -159,7 +159,18 @@ by about 20%, but once the raster stage skipped splats per warp patch,
 pairs that miss most of a tile cost little and it became slower (5M
 splats: 12.6 against 12.2 ms), while adding a second tile-coverage path
 to the count/emit invariant and 32 bytes of scratch per splat. The
-option is accepted and ignored, with a one-time warning.
+option was removed on 2026-12-02.
+
+### Ellipse test in the per-warp skip (rejected)
+
+Tried 2026-12-02: a separating-axis test along each ellipse's minor
+axis (16 more bytes per splat: the axis, and the footprint's interval on
+it, low-pass circle included), on top of the box test when staging a
+batch. Bit-identical images, but slower in alternating A/B runs of the
+two builds: 5M splats culled 7.46 → 7.70 ms, brute 8.06 → 8.26 ms;
+Crosslab culled 5.93 → 6.21 ms. Most splats are a pixel or two across,
+so the box already rejects nearly every patch the ellipse would, and
+the extra load per staged splat costs more than the few skips save.
 
 ## Binning and raster
 

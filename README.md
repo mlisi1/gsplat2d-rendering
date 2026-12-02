@@ -153,11 +153,11 @@ universally correct:
 Every technique above is documented in more depth in its own module's
 docstring (`culling/octree.py`, `compression.py`).
 
-Deprecated (they still work, and warn once): `exact_tiles` is ignored, it
-no longer saved time. `culling_narrow_phase` and `screen_size_culling`
-are correct, but on every model measured they cost time without saving
-rasterizer work, since the kernel rejects off-screen and tiny splats
-itself.
+Removed on 2026-12-02 (passing them is now a `TypeError`): `exact_tiles`,
+which no longer saved time, and `culling_narrow_phase`/`culling_margin`
+and `screen_size_culling`/`screen_size_min_pixels`, which were correct but
+on every model measured cost time without saving rasterizer work, since
+the kernel rejects off-screen and tiny splats itself.
 
 ## Chunk streaming for a scene too large to load at once
 

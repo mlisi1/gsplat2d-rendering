@@ -13,7 +13,6 @@ from dataclasses import dataclass
 
 import torch
 
-from gsplat2d_rendering._log import deprecated
 
 try:
     from gsplat2d_rendering._raster import _C
@@ -39,7 +38,7 @@ def rasterize(
     sh_degree: int, *,
     w2c, fx: float, fy: float, cx: float, cy: float, width: int, height: int, campos,
     near_z: float = 0.01, lowpass: bool = True, aux: bool = False,
-    exact_tiles: bool = False, rgb8: bool = False, background=(0.0, 0.0, 0.0),
+    rgb8: bool = False, background=(0.0, 0.0, 0.0),
     alpha_min: float = 1.0 / 255.0, alpha_max: float = 0.99, t_min: float = 1e-4,
     max_sigma: float = 0.0, near_crossing: bool = False, index: torch.Tensor | None = None,
     row_ranges: tuple[torch.Tensor, torch.Tensor] | None = None, fast_sort: bool = False,
@@ -48,9 +47,7 @@ def rasterize(
     any array-like; `campos`: world camera centre (SH view directions).
     Both are read on the host, so pass CPU values to avoid a sync.
     `sh_degree=-1` means `features_dc` holds final RGB colours.
-    `exact_tiles`: deprecated and ignored (it bound splats to the tiles
-    their ellipse touches; since the raster stage skips non-overlapping
-    splats per warp it only cost time). `max_sigma > 0`
+    `max_sigma > 0`
     also cuts each splat off at that many standard deviations (fewer pairs,
     slightly different image); 0 keeps the exact alpha_min contour.
     `near_crossing` draws the in-front part of discs whose footprint crosses
@@ -68,8 +65,6 @@ def rasterize(
             "gsplat2d_rendering._raster._C is not built; run "
             "`pip install --no-build-isolation -e .` in the gsplat2d-rendering checkout"
         ) from _IMPORT_ERROR
-    if exact_tiles:
-        deprecated(__name__, "exact_tiles", "ignored; it no longer saves time (docs/rasterizer.md)")
     if log_scales.dim() != 2 or log_scales.shape[1] != 2:
         raise ValueError(
             f"log_scales must be [N, 2] (the surfel rasterizer takes exactly 2 per splat), "
@@ -91,7 +86,7 @@ def rasterize(
     rgb, depth, alpha, normal, median, out8, pairs = _C.rasterize(
         *ins, int(sh_degree), w2c_flat, [float(fx), float(fy), float(cx), float(cy)],
         int(width), int(height), float(near_z), campos_l, bool(lowpass), bool(aux),
-        False, bool(near_crossing), bool(rgb8), bool(fast_sort), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma)],
+        bool(near_crossing), bool(rgb8), bool(fast_sort), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma)],
         [float(b) for b in background], index,
         *(row_ranges if row_ranges is not None else (None, None)),
     )

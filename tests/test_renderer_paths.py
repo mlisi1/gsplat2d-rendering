@@ -18,7 +18,6 @@ if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
 import gsplat2d_rendering as gs2d  # noqa: E402
-from gsplat2d_rendering import _log  # noqa: E402
 from gsplat2d_rendering._raster import rasterize  # noqa: E402
 from gsplat2d_rendering.render.leaf_gather import visible_leaves  # noqa: E402
 from gsplat2d_rendering.render.rasterizer import SplatRenderer  # noqa: E402
@@ -267,22 +266,3 @@ def test_renderer_host_copy(scene):
     again = host.render(CAMS[0])
     assert np.array_equal(first.rgb, again.rgb) and np.array_equal(first.depth, again.depth)
     assert gs2d.Renderer(model, with_depth=False).render(CAMS[0]).depth is None
-
-
-def test_deprecated_options_warn_once_and_stay_exact(scene, capsys, monkeypatch):
-    model, octree = scene
-    monkeypatch.setattr(_log, "_deprecations_shown", set())
-    monkeypatch.setattr(_log, "_level", _log.NORMAL)
-    opts = dict(exact_tiles=True, culling_narrow_phase=True, screen_size_culling=True,
-                screen_size_min_pixels=0.0)
-    renderers = [gs2d.Renderer(model, octree=octree, **opts) for _ in range(2)]
-    printed = capsys.readouterr().out
-    for option in opts:
-        if option != "screen_size_min_pixels":
-            assert printed.count(f"{option} is deprecated") == 1, printed
-    # Narrow phase and a zero-pixel screen cull drop nothing the kernel draws.
-    plain = gs2d.Renderer(model, octree=octree)
-    for c in CAMS:
-        a, b = plain.render(c), renderers[0].render(c)
-        assert np.array_equal(a.rgb, b.rgb) and np.array_equal(a.depth, b.depth)
-        assert b.num_rendered <= a.num_rendered

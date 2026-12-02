@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import torch
 
-from gsplat2d_rendering._log import deprecated, info, verbose
+from gsplat2d_rendering._log import info, verbose
 from gsplat2d_rendering._raster import rasterize
 from gsplat2d_rendering.camera import Camera
 from gsplat2d_rendering.culling import Octree
@@ -66,35 +66,17 @@ class SplatRenderer:
 
     def __init__(self, model: GaussianModel, device: str = "cuda",
                  octree: Octree | None = None, culling_enabled: bool = True,
-                 culling_narrow_phase: bool = False, culling_margin: float = 0.0,
-                 screen_size_culling: bool = False, screen_size_min_pixels: float = 1.0,
-                 with_extras: bool = False, exact_tiles: bool = False,
-                 max_sigma: float = 0.0, near_crossing: bool = False,
+                 with_extras: bool = False, max_sigma: float = 0.0, near_crossing: bool = False,
                  fast_sort: bool = False, verbose_log: bool = False):
         self.model = model
         self.device = device
         self.octree = octree
         self.culling_enabled = culling_enabled
-        self.culling_narrow_phase = culling_narrow_phase
-        self.culling_margin = culling_margin
-        self.screen_size_culling = screen_size_culling
-        self.screen_size_min_pixels = screen_size_min_pixels
         # Off by default: normals and median depth cost kernel work, and
         # attaching them to RenderOutput keeps them alive on GPU and, for
         # Renderer callers, pays a real per-frame CPU copy -- a cost most
         # callers (e.g. a sensor sim only wanting RGB+depth) shouldn't pay.
         self.with_extras = with_extras
-        # Deprecated, measured on real models (tools/bench.py): exact_tiles
-        # no longer saves time; the narrow-phase and screen-size culls are
-        # correct but cost time without saving splat-tile pairs, since the
-        # kernel rejects off-screen and tiny splats cheaply itself.
-        if exact_tiles:
-            deprecated(__name__, "exact_tiles", "ignored; it no longer saves time")
-        for option, on in (("culling_narrow_phase", culling_narrow_phase),
-                           ("screen_size_culling", screen_size_culling)):
-            if on:
-                deprecated(__name__, option, "it costs time without saving rasterizer work")
-        self.exact_tiles = False
         # > 0 truncates every splat at this many standard deviations (see
         # _raster.rasterize); 0 draws each to its exact alpha_min contour.
         self.max_sigma = max_sigma
@@ -227,10 +209,8 @@ class SplatRenderer:
 
         sel = select_rows(
             model, leaf_vis, self._node_offsets_gpu, self._leaf_lengths_gpu,
-            camera, lap, render_mode=render_mode,
-            narrow_phase=self.culling_narrow_phase, margin=self.culling_margin,
-            screen_size=self.screen_size_culling, min_pixel_radius=self.screen_size_min_pixels,
-            sparsity=sparsity, bounds=bounds, min_opacity=min_opacity, lowpass=model.surfel_lowpass,
+            lap, render_mode=render_mode,
+            sparsity=sparsity, bounds=bounds, min_opacity=min_opacity,
         )
         raw, index, row_ranges, count = sel.raw, sel.index, sel.row_ranges, sel.count
         lap("gather")

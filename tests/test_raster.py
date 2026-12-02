@@ -93,18 +93,6 @@ def test_background_and_rgb8():
     assert torch.equal(o8, expect)
 
 
-def test_exact_tiles_is_ignored_with_one_warning(capsys):
-    from gsplat2d_rendering import _log
-    _log._deprecations_shown.discard("exact_tiles")
-    dev = [t.cuda() for t in random_scene(500, seed=4)]
-    kw = dict(w2c=W2C, campos=campos_of(W2C), lowpass=True, **CAM)
-    plain = rasterize(*dev, 1, **kw)
-    for _ in range(2):
-        ignored = rasterize(*dev, 1, exact_tiles=True, **kw)
-    assert torch.equal(plain.rgb, ignored.rgb) and plain.num_pairs == ignored.num_pairs
-    assert capsys.readouterr().out.count("exact_tiles is deprecated") == 1
-
-
 def test_empty_and_all_culled():
     z = torch.zeros
     out = rasterize(z(0, 3).cuda(), z(0, 4).cuda(), z(0, 2).cuda(), z(0).cuda(), z(0, 1, 3).cuda(),

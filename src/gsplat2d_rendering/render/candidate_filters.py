@@ -1,24 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Narrow-phase filters over the candidate rows that survived the octree
-broad phase (or every row, brute force), right before rasterizing. They
-narrow a row index rather than copying tensors (see leaf_gather.py). Split out of
-rasterizer.py's core render() loop -- the filter list has grown from two
-(culling_narrow_phase, screen_size_culling) to five (+ sparsity, crop-box
-bounds, live opacity threshold), and inlining all of them was pushing that
-file past this repo's soft line-count cap.
+"""Display/debug filters over the candidate rows that survived the octree
+cull (or every row, brute force), right before rasterizing: sparsity,
+crop box, live opacity threshold. They narrow a row index rather than
+copying tensors (see leaf_gather.py).
 
 Each filter is opt-in (its disabled value is a no-op) and independent of
-the others; `apply_candidate_filters` runs them in a fixed order --
-cheapest/most-reducing first -- and laps the profiler after each one under
-the same stage names rasterizer.py has always used, so existing
-get_last_timings()/get_profiling_stats() consumers see no renamed/merged
-stages from this split.
+the others; `apply_candidate_filters` runs them in a fixed order and laps
+the profiler after each one.
 
-`culling_narrow_phase`/`screen_size_culling` stay gated on `has_leaf_gather`
-(only meaningful once an octree broad phase has already reduced N -> K --
-see rasterizer.py's class docstring); `sparsity`/`bounds`/`min_opacity` are
-plain display/debug filters with no such precondition, so they run
-unconditionally, octree or not.
+The per-splat narrow-phase and screen-size culls that used to live here
+were removed (2026-12-02): correct, but they cost time without saving
+rasterizer work, since the kernel rejects off-screen and tiny splats
+cheaply itself.
 """
 from __future__ import annotations
 
@@ -26,12 +19,7 @@ from typing import Callable
 
 import torch
 
-from gsplat2d_rendering.camera import Camera
-from gsplat2d_rendering.culling.frustum import splat_reach
-from gsplat2d_rendering.culling import (
-    visible_point_mask_bounds_torch,
-    visible_point_mask_exact_torch,
-)
+from gsplat2d_rendering.culling import visible_point_mask_bounds_torch
 
 _XYZ, _OPACITY, _SCALING, _ROTATION, _FEATURES_DC, _FEATURES_REST = range(6)
 
@@ -43,14 +31,11 @@ def _narrow(index: torch.Tensor | None, keep: torch.Tensor) -> torch.Tensor:
 
 
 def apply_candidate_filters(
-    fields: tuple[torch.Tensor, ...], index: torch.Tensor | None, camera: Camera,
-    has_leaf_gather: bool, lap: Callable[[str], None], *,
-    narrow_phase: bool, margin: float,
-    screen_size: bool, min_pixel_radius: float,
+    fields: tuple[torch.Tensor, ...], index: torch.Tensor | None,
+    lap: Callable[[str], None], *,
     sparsity: int,
     bounds: Bounds | None,
     min_opacity: float,
-    lowpass: bool = True,
 ) -> torch.Tensor | None:
     """`fields`: the model's full raw tensors; `index`: the candidate rows
     (None = all of them). Returns the surviving rows, in order. Each test
@@ -63,26 +48,6 @@ def apply_candidate_filters(
         index = (torch.arange(0, n, sparsity, device=fields[_XYZ].device) if index is None
                  else index[::sparsity])
     lap("sparsity")
-
-    def reach():
-        # Where each candidate can draw (splat_reach), for both tests below.
-        return splat_reach(rows(fields[_XYZ]).float(), rows(fields[_SCALING]),
-                           rows(fields[_OPACITY]), camera.world_view_transform,
-                           min(camera.fx, camera.fy), lowpass)
-
-    if narrow_phase and has_leaf_gather:
-        world, _ = reach()
-        keep = visible_point_mask_exact_torch(rows(fields[_XYZ]).float(), camera.full_proj_transform,
-                                              margin=margin, reach=world)
-        index = _narrow(index, keep)
-    lap("narrow_cull")
-
-    if screen_size and has_leaf_gather:
-        # Lossy by design: drops splats whose whole footprint, low-pass blob
-        # included, is under min_pixel_radius.
-        _, pixel = reach()
-        index = _narrow(index, pixel >= min_pixel_radius)
-    lap("screen_size_cull")
 
     if bounds is not None:
         keep = visible_point_mask_bounds_torch(rows(fields[_XYZ]).float(), bounds)

@@ -60,10 +60,8 @@ class Renderer:
 
     def __init__(self, model: GaussianModel, device: str = "cuda",
                  with_depth: bool = True, octree: Octree | None = None,
-                 culling_enabled: bool = True, culling_narrow_phase: bool = False,
-                 culling_margin: float = 0.0, screen_size_culling: bool = False,
-                 screen_size_min_pixels: float = 1.0, with_extras: bool = False,
-                 exact_tiles: bool = False, max_sigma: float = 0.0,
+                 culling_enabled: bool = True, with_extras: bool = False,
+                 max_sigma: float = 0.0,
                  near_crossing: bool = False, fast_sort: bool = False,
                  supersample: int = 1):
         """`supersample=k` renders k x k samples per pixel and reduces them
@@ -77,10 +75,7 @@ class Renderer:
         self.supersample = int(supersample)
         self._rasterizer = SplatRenderer(
             model, device=device, octree=octree, culling_enabled=culling_enabled,
-            culling_narrow_phase=culling_narrow_phase,
-            culling_margin=culling_margin, screen_size_culling=screen_size_culling,
-            screen_size_min_pixels=screen_size_min_pixels, with_extras=with_extras,
-            exact_tiles=exact_tiles, max_sigma=max_sigma, near_crossing=near_crossing,
+            with_extras=with_extras, max_sigma=max_sigma, near_crossing=near_crossing,
             fast_sort=fast_sort)
 
     @property

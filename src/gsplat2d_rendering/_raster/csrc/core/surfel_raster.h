@@ -51,7 +51,6 @@ struct SurfelCamera {
 struct SurfelOptions {
   bool lowpass = false;      // 2DGS screen-space low-pass
   bool aux = false;          // normal + median depth outputs
-  bool exact_tiles = false;  // deprecated and ignored: no longer faster (docs/rasterizer.md)
   // Draw the in-front part of discs whose cutoff footprint crosses the near
   // plane. Off (the default) culls them: they need a whole-image footprint,
   // which is slow, and the previous renderer never drew them either.
