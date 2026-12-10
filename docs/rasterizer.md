@@ -189,6 +189,22 @@ a large indoor scan culled 5.93 → 6.21 ms. Most splats are a pixel or two acro
 so the box already rejects nearly every patch the ellipse would, and
 the extra load per staged splat costs more than the few skips save.
 
+### Per-warp splat lists
+
+Added 2026-12-10. Each warp used to walk all 256 staged splats and
+test its bit for each; it now compacts the slots whose box touches its
+patch into a shared list (`__ballot_sync`, 2 KB of shared memory per
+block) and walks only that. Images are bit-identical (same order). Raster
+kernel GPU time in alternating A/B runs of the two builds, culled
+(another process shared the GPU, so frame times were noisy; the kernel
+times were consistent):
+
+| model | raster kernel |
+|---|---|
+| 1M 3DGS, 1559×1039 eval views | 3.5 → 2.5 ms |
+| 7.2M surfels, 1280×720 orbit | 3.2 → 2.6 ms |
+| 5M surfels, SH 3, low-pass off, 1280×720 orbit | 9.0 → 7.0 ms |
+
 ### Coalesced SH loads (not attempted, measured first)
 
 Each preprocess thread reads its splat's 45 SH-rest floats as scalar
@@ -301,8 +317,9 @@ the times compare different jobs.
 6. Raster: one 16×16 block per tile, records staged through shared memory
    256 at a time, front to back. Each warp covers an 8×4 patch of the
    tile; while staging a batch, each splat's pixel box is tested against
-   the eight patches, and a warp skips the splats that miss its patch
-   (most splats are much smaller than a tile). The `alpha_min` test is
+   the eight patches, and each warp lists, in order, the splats that touch
+   its patch (one ballot per 32 slots) and composites only those (most
+   splats are much smaller than a tile). The `alpha_min` test is
    done in log space (`log o - ρ/2 < log alpha_min`), so `exp` only runs
    for fragments that contribute:
 

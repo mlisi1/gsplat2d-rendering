@@ -2,8 +2,9 @@
 //
 // Front-to-back compositing, one 16x16 block per tile, one thread per
 // pixel. Splat records are staged through shared memory in batches of 256.
-// Each warp covers an 8x4 patch of the tile, and skips the splats whose
-// pixel box misses its patch: most splats are much smaller than a tile.
+// Each warp covers an 8x4 patch of the tile and composites only the splats
+// whose pixel box touches its patch, listed in order by a ballot: most
+// splats are much smaller than a tile, so a warp skips most of a batch.
 #include "preprocess.cuh"
 
 namespace surfel_raster {
@@ -16,6 +17,8 @@ __global__ void __launch_bounds__(kBlock)
   __shared__ float4 s_rec[4 * kBlock];
   __shared__ float4 s_blob[LOWPASS && !GS3D ? kBlock : 1];
   __shared__ uint8_t s_warps[kBlock];  // bit w: the splat's box touches warp w's patch
+  __shared__ uint8_t s_list[kBlock / 32][kBlock];  // per warp: the batch slots it composites
+  static_assert(kBlock <= 256, "s_list holds batch slots as uint8_t");
 
   int tid = threadIdx.y * kTile + threadIdx.x;
   int warp = tid >> 5, lane = tid & 31;
@@ -58,8 +61,19 @@ __global__ void __launch_bounds__(kBlock)
     }
     __syncthreads();
     int batch = min(kBlock, todo - base);
-    for (int j = 0; j < batch && !done; ++j) {
-      if (!((s_warps[j] >> warp) & 1)) continue;
+    int listed = 0;
+    if (!__all_sync(~0u, done)) {
+      for (int c = 0; c < batch; c += 32) {
+        int j = c + lane;
+        bool hit = j < batch && ((s_warps[j] >> warp) & 1);
+        unsigned m = __ballot_sync(~0u, hit);
+        if (hit) s_list[warp][listed + __popc(m & ((1u << lane) - 1))] = (uint8_t)j;
+        listed += __popc(m);
+      }
+      __syncwarp();
+    }
+    for (int q = 0; q < listed && !done; ++q) {
+      int j = s_list[warp][q];
       float4 qu = s_rec[4 * j], qv = s_rec[4 * j + 1], qn = s_rec[4 * j + 2], qc = s_rec[4 * j + 3];
       float rho = INFINITY, tau = 0.f;
       if (GS3D) {  // qu = (centre_px, p.z, -), qv = conic (a, b, c, -)

@@ -27,6 +27,27 @@ streaming) bit for bit against brute force.
 `tests/cpp/` builds against an installed C++ package and renders one
 disc; its exit code is the result.
 
+### Before pushing
+
+There is no CI: hosted runners have no GPU. `tools/run-tests` runs the
+suite, plus the C++ smoke test when the C++ package differs from
+`origin/main` (or with `--cpp`; `CUDACXX` or `CUDA_HOME` picks the
+compiler, `CMAKE_CUDA_ARCHITECTURES` the GPU, default `native`). It
+refuses a built extension older than its CUDA sources, since the tests
+would pass against stale kernel code. On a clean tree it records the
+tested commit, and the pre-push hook refuses commits it hasn't passed.
+Enable the hook once per clone:
+
+```bash
+git config core.hooksPath tools/hooks
+tools/run-tests && git push
+```
+
+The tests run before the push, not inside the hook: git opens the
+connection first, and GitHub drops it during a minutes-long hook.
+Pushes that only touch the docs site need no test run. Skip the check
+once with `git push --no-verify`.
+
 ## Benchmarks
 
 `tools/bench.py` runs configurations of the renderer on your own model

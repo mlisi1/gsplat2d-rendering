@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Runs the test suite (and the C++ smoke test when the C++ package differs
+# from origin/main, or with --cpp) and, on a clean tree, records the tested
+# tree for tools/hooks/pre-push. The suite takes minutes: run inside the
+# hook, it would outlast GitHub's connection, which git opens first.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+csrc=src/gsplat2d_rendering/_raster/csrc
+so=$(ls src/gsplat2d_rendering/_raster/_C*.so 2>/dev/null | head -1 || true)
+if [ -z "$so" ] || [ -n "$(find "$csrc" -newer "$so" -type f | head -1)" ]; then
+  echo "run-tests: the CUDA extension is missing or older than $csrc; rebuild it:" >&2
+  echo "  python3 setup.py build_ext --inplace   (see CLAUDE.md for the CUDA env)" >&2
+  exit 1
+fi
+
+PYTHONPATH=src:tests python3 -m pytest tests -q -x
+
+cpp=${1:-}
+if [ "$cpp" = --cpp ] || git diff --name-only origin/main -- "$csrc/core" tests/cpp | grep -q .; then
+  echo "run-tests: building the C++ consumer smoke test"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  nvcc=${CUDACXX:-${CUDA_HOME:+$CUDA_HOME/bin/nvcc}}
+  nvcc=${nvcc:-$(command -v nvcc || true)}
+  arch=${CMAKE_CUDA_ARCHITECTURES:-native}
+  cmake -S "$csrc/core" -B "$tmp/build" -DCMAKE_CUDA_COMPILER="$nvcc" \
+        -DCMAKE_CUDA_ARCHITECTURES="$arch" >/dev/null
+  cmake --build "$tmp/build" -j4 >/dev/null
+  cmake --install "$tmp/build" --prefix "$tmp/inst" >/dev/null
+  cmake -S tests/cpp -B "$tmp/smoke" -DCMAKE_PREFIX_PATH="$tmp/inst" >/dev/null
+  cmake --build "$tmp/smoke" >/dev/null
+  "$tmp/smoke/smoke"
+fi
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "run-tests: passed, but tracked files have uncommitted changes: commit and rerun to push"
+else
+  git rev-parse 'HEAD^{tree}' > "$(git rev-parse --git-dir)/gsplat2d-tested"
+  echo "run-tests: passed; $(git rev-parse --short HEAD) may be pushed"
+fi
