@@ -113,7 +113,9 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
   // loader zero-filled). Left in, its NaNs would fail every footprint test
   // and bin it to the whole image while drawing nothing.
   float qn2 = qw * qw + qx * qx + qy * qy + qz * qz;
-  if (!(qn2 > 1e-30f) || !isfinite(qn2) || !isfinite(p.x) || !isfinite(p.y)) return;
+  // The world position, not p: p.z = +inf passes the near test, and a zero
+  // row of w2c can turn an infinite coordinate into a finite p.x/p.y.
+  if (!(qn2 > 1e-30f) || !isfinite(qn2) || !isfinite(mu.x) || !isfinite(mu.y) || !isfinite(mu.z)) return;
   Vec3 r0, r1;
   quat_columns(qw, qx, qy, qz, r0, r1);
   Vec3 tu = v3(W[0] * r0.x + W[1] * r0.y + W[2] * r0.z, W[4] * r0.x + W[5] * r0.y + W[6] * r0.z,

@@ -24,7 +24,8 @@ enum class DType : int { F32 = 0, F16 = 1 };
 struct SurfelInputs {
   int n = 0;                             // splats to render
   const int32_t* index = nullptr;        // [n] device rows, or null for rows 0..n-1
-  long long rows = 0;                    // attribute rows; index entries outside are skipped
+  long long rows = 0;                    // attribute rows (required with index); index
+                                         // entries outside are skipped
   int num_ranges = 0;
   const long long* range_offsets = nullptr;  // [num_ranges+1], ascending, from 0
   const uint8_t* range_visible = nullptr;    // [num_ranges]; null: no range culling

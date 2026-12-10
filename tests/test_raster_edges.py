@@ -8,7 +8,7 @@ import math
 import pytest
 import torch
 
-from test_raster import CAM, assert_close, run_both
+from test_raster import CAM, assert_close, rasterize, run_both
 
 W, H = CAM["width"], CAM["height"]
 IDENT = torch.cat([torch.eye(3, dtype=torch.float64), torch.zeros(3, 1, dtype=torch.float64)], 1)
@@ -88,6 +88,21 @@ def test_near_crossing_toggles_the_disc(name):
     _, off = run_both(s, 0, IDENT, near_z=NEAR, lowpass=False, near_crossing=False)
     _, on = run_both(s, 0, IDENT, near_z=NEAR, lowpass=False, near_crossing=True)
     assert off.alpha.max().item() == 0.0 and on.alpha.max().item() > 0.5
+
+
+def test_non_finite_rows_draw_nothing():
+    """Rows the kernel must cull before binning, or they cost a pair per
+    tile: z = +inf passes the near test with finite p.x/p.y here."""
+    inf, nan = float("inf"), float("nan")
+    junk = [((0.0, 0.0, inf), FACING, (0.3, 0.3), 0.9, (1, 0, 0)),
+            ((nan, 0.0, 2.0), FACING, (0.3, 0.3), 0.9, (1, 0, 0)),
+            ((0.0, 0.0, 2.0), FACING, (inf, 0.3), 0.9, (1, 0, 0)),
+            ((0.0, 0.0, 2.0), torch.zeros(4), (0.3, 0.3), 0.9, (1, 0, 0))]
+    kw = dict(w2c=IDENT, campos=(0.0, 0.0, 0.0), near_z=NEAR, **CAM)
+    clean = rasterize(*[t.cuda() for t in scene([BG_WALL])], 0, **kw)
+    dirty = rasterize(*[t.cuda() for t in scene(junk + [BG_WALL])], 0, **kw)
+    assert dirty.num_pairs == clean.num_pairs
+    assert torch.equal(dirty.rgb, clean.rgb) and torch.equal(dirty.depth, clean.depth)
 
 
 def test_off_centre_principal_point():

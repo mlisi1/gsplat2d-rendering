@@ -43,6 +43,8 @@ bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOpt
                 const SurfelOutputs& out) {
   if (in.n < 0 || cam.width <= 0 || cam.height <= 0) return false;
   if (!in.index && in.rows != 0 && in.rows != in.n) return false;
+  // With an index, rows bounds its entries: left at 0 it would skip them all.
+  if (in.index && in.n > 0 && in.rows <= 0) return false;
   if (in.range_visible && (!in.range_offsets || in.num_ranges <= 0 || in.index)) return false;
   if (in.n > 0 && (!in.means || !in.quats || !in.log_scales || !in.opacity_logits ||
                    !in.features_dc))
