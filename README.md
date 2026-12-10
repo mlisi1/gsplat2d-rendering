@@ -106,6 +106,9 @@ Measured on spirula's 3DGS models (1M Gaussians) against the trainer's own
 renders of its eval views: 51.1 dB on bonsai (37 views) and garden (24),
 about what 8-bit rounding alone gives; 3.7 / 2.5 ms per frame at
 1559×1039 / ~1250×830 (bonsai's surfel model of the same scene: 4.9 ms).
+Against gsplat's rasterizer on the same views: 77-85 dB on average, same
+depth to ~1e-7, about twice as fast (gsplat also supports training, which
+this library doesn't). Details in `docs/rasterizer.md`.
 
 ## Rendering options
 

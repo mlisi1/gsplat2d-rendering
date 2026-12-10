@@ -243,6 +243,25 @@ without the dilation, or with `antialiased`, score 37 / 24 dB: they are
 standard 3DGS models. Culled frames are bit-identical to brute force on
 both models (all views); 3.73 / 2.47 ms brute, fp16 49.5 / 42.0 dB.
 
+**Against gsplat** (1.5.3, Apache-2.0; black box: its public
+`rasterization()` in a separate environment, outputs only, same views,
+float images, 2026-12-10):
+
+| | bonsai (37 views) | garden (24 views) |
+|---|---|---|
+| RGB, classic: mean / worst view | 83.1 / 74.9 dB | 77.1 / 74.3 dB |
+| RGB, antialiased: mean / worst view | 84.9 / 74.9 dB | 82.3 / 78.2 dB |
+| pixels off by more than 2/255 | 0.002% | 0.009% |
+| depth (alpha > 0.5), median relative difference | 1.4e-7 | 1.7e-7 |
+| alpha, largest difference at any pixel | 0.03 | 0.09 |
+| vs spirula's renders, float (gsplat / ours) | 58.92 / 58.90 dB | 58.91 / 58.84 dB |
+| time per frame, RGB + depth (gsplat / ours) | 7.0 / 3.6 ms | 4.4-5.0 / 2.2-2.4 ms |
+
+The remaining differences sit in a few pixels' alpha (under 0.01% of
+pixels change by more than 2/255); not investigated further. gsplat is
+also a differentiable training rasterizer and ours is render-only, so
+the times compare different jobs.
+
 ## Binning and raster
 
 1. Preprocess writes 64-byte records `(a_u,b_u) (a_v,b_v) (n,c) (rgb,log o)`,
