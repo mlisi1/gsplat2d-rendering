@@ -117,7 +117,8 @@ def run_config(name, renderer, cams, reps, ref, kernels):
     with torch.no_grad():
         for c in cams:
             k = renderer.supersample
-            out = renderer._rasterizer.render(supersample_camera(c, k) if k > 1 else c)
+            out = renderer._rasterizer.render(supersample_camera(c, k) if k > 1 else c,
+                                              lowpass_scale=k)
             if k > 1:
                 out = renderer._reduce(out, k)
             images.append(torch.cat([out.rgb, out.depth[None]]).cpu())
