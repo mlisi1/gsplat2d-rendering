@@ -59,7 +59,7 @@ def scene():
 
 
 def _leaves(r: SplatRenderer, cam) -> torch.Tensor:
-    return visible_leaves(r._cull_aabbs_gpu, r._opaque_aabbs_gpu, r._node_aabbs_gpu, cam,
+    return visible_leaves(r._cull_aabbs_gpu, r._opaque_aabbs_gpu, r._centre_aabbs_gpu, cam,
                           lowpass=r.model.surfel_lowpass,
                           render_mode="gaussian", point_size=0.0)
 
@@ -233,6 +233,28 @@ def test_fp16_culled_matches_brute_force():
     for c in CAMS:
         assert_same(_render(SplatRenderer(model), c),
                     _render(SplatRenderer(model, octree=octree), c))
+
+
+def test_centre_boxes_hold_fp16_positions():
+    """An octree (or its cache) built from float32 positions, a model
+    holding them as fp16: rounding near 200 (~0.06) moves centres out of
+    the octree's leaf boxes by far more than a small point's padding, so
+    point/disk mode must bound the centres as stored."""
+    model = _model()
+    model.xyz = model.xyz + 200.0
+    octree = _octree(model)
+    model.xyz = model.xyz.half()
+    r = SplatRenderer(model, octree=octree)
+    offsets = torch.from_numpy(octree.node_offsets)
+    leaf = torch.repeat_interleave(torch.arange(len(offsets) - 1), offsets.diff()).cuda()
+    xyz = model.xyz.float()
+
+    def inside(boxes):
+        b = boxes[leaf]
+        return ((xyz >= b[:, :3]) & (xyz <= b[:, 3:])).all()
+
+    assert not inside(torch.from_numpy(octree.node_aabbs).cuda())
+    assert inside(r._centre_aabbs_gpu)
 
 
 def test_render_camera_decouples_selection(scene):

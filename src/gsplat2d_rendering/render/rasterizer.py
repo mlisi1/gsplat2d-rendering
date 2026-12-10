@@ -99,7 +99,7 @@ class SplatRenderer:
         self.profiler = Profiler(sync_fn=_sync_fn)
 
         self._has_octree = culling_enabled and octree is not None
-        self._node_aabbs_gpu = None
+        self._centre_aabbs_gpu = None
         self._node_offsets_gpu = None
         self._cull_aabbs_gpu = None
         self._opaque_aabbs_gpu = None
@@ -108,11 +108,10 @@ class SplatRenderer:
             if int(octree.node_offsets[-1]) != model.num_points:
                 raise ValueError(f"octree covers {int(octree.node_offsets[-1]):,} splats, "
                                  f"model has {model.num_points:,}")
-            self._node_aabbs_gpu = torch.from_numpy(octree.node_aabbs).to(device)
             self._node_offsets_gpu = torch.from_numpy(octree.node_offsets).to(device)
             self._leaf_lengths_gpu = self._node_offsets_gpu[1:] - self._node_offsets_gpu[:-1]
-            self._cull_aabbs_gpu, self._opaque_aabbs_gpu = leaf_cull_boxes(
-                self._node_aabbs_gpu, self._node_offsets_gpu, model)
+            self._cull_aabbs_gpu, self._opaque_aabbs_gpu, self._centre_aabbs_gpu = leaf_cull_boxes(
+                self._node_offsets_gpu, model)
 
         # verbose_log routes these startup-summary lines through verbose()
         # instead of info(): constructing one SplatRenderer for a model load
@@ -202,7 +201,7 @@ class SplatRenderer:
         leaf_vis = None
         if self._has_octree:
             leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._opaque_aabbs_gpu,
-                                      self._node_aabbs_gpu, camera,
+                                      self._centre_aabbs_gpu, camera,
                                       lowpass=model.surfel_lowpass, render_mode=render_mode,
                                       point_size=point_size)
         lap("cull")

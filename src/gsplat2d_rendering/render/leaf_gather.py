@@ -32,16 +32,20 @@ from gsplat2d_rendering.culling.frustum import (
 from gsplat2d_rendering.render.candidate_filters import apply_candidate_filters
 
 
-def leaf_cull_boxes(node_aabbs: torch.Tensor, node_offsets: torch.Tensor, model):
-    """`visible_leaves`' reach and opaque boxes for a model in leaf order,
-    computed once per model: culling tests where splats can draw, not just
-    their centres."""
+def leaf_cull_boxes(node_offsets: torch.Tensor, model):
+    """`visible_leaves`' reach, opaque and centre boxes for a model in leaf
+    order, computed once per model: culling tests where splats can draw,
+    not just their centres. All from the positions as the model stores
+    them, not the octree's `node_aabbs`: a cache built from float32
+    positions serves fp16 loads too, and rounding can move a centre out of
+    its leaf's box by more than point/disk mode's padding."""
+    centres = splat_reach_aabbs(node_offsets, model.xyz, None, None)
     return (splat_reach_aabbs(node_offsets, model.xyz, model.raw_opacity, model.raw_scaling),
-            leaf_reach_aabbs(node_aabbs, node_offsets, model.raw_scaling))
+            leaf_reach_aabbs(centres, node_offsets, model.raw_scaling), centres)
 
 
 def visible_leaves(reach_aabbs: torch.Tensor, opaque_aabbs: torch.Tensor,
-                   node_aabbs: torch.Tensor, camera, *, lowpass: bool, render_mode: str,
+                   centre_aabbs: torch.Tensor, camera, *, lowpass: bool, render_mode: str,
                    point_size: float) -> torch.Tensor:
     """[L] bool: leaves with any splat the kernel can draw from `camera`.
     `reach_aabbs` bound each splat's own reach (`splat_reach_aabbs`);
@@ -52,7 +56,7 @@ def visible_leaves(reach_aabbs: torch.Tensor, opaque_aabbs: torch.Tensor,
     if render_mode == "disk":
         reach_aabbs = opaque_aabbs
     elif render_mode == "point":
-        reach_aabbs = padded_aabbs(node_aabbs, SPLAT_REACH_SIGMAS * point_size)
+        reach_aabbs = padded_aabbs(centre_aabbs, SPLAT_REACH_SIGMAS * point_size)
     pad = lowpass_pad_ndc(camera.width, camera.height) if lowpass else (0.0, 0.0)
     return visible_leaf_mask_torch(reach_aabbs, camera.full_proj_transform, pad)
 
