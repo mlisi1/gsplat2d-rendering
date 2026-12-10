@@ -32,7 +32,7 @@ import torch
 from plyfile import PlyData, PlyElement
 
 from gsplat2d_rendering._log import info, verbose, warning
-from gsplat2d_rendering.compression import apply_compression, prune_low_opacity
+from gsplat2d_rendering.compression import apply_compression, neutralize_nonfinite, prune_low_opacity
 from gsplat2d_rendering.model import GaussianModel
 
 
@@ -100,14 +100,6 @@ def _lowpass_from_comments(comments, default: bool) -> bool:
     return default
 
 
-def _sanitize(arr: np.ndarray, label: str) -> np.ndarray:
-    n_bad = int(np.sum(~np.isfinite(arr)))
-    if n_bad > 0:
-        warning(__name__, f"{label}: zeroing {n_bad:,} NaN/Inf values")
-        arr = np.where(np.isfinite(arr), arr, 0.0)
-    return arr
-
-
 def _gaussian_model_from_element(
     el,
     sh_degree: int,
@@ -136,25 +128,32 @@ def _gaussian_model_from_element(
     `comments` are the file's header comments (an element has none of its
     own), used for the `surfel_lowpass` flag. An explicit `surfel_lowpass`
     argument overrides both the comment and the default."""
-    xyz = _sanitize(_stack(el, ["x", "y", "z"]), "xyz")
     _check_float_dtype(el, ["opacity"])
-    opacity = _sanitize(np.asarray(el["opacity"], dtype=np.float32)[..., None], "opacity")
-    scaling = _sanitize(_stack(el, _sorted_props(el, "scale_")), "scale")
+    f_rest_names = _sorted_props(el, "f_rest_")
+    xyz = _stack(el, ["x", "y", "z"])
+    arrays = neutralize_nonfinite({
+        "xyz": xyz,
+        "opacity": np.asarray(el["opacity"], dtype=np.float32)[..., None],
+        "scaling": _stack(el, _sorted_props(el, "scale_")),
+        "rotation": _stack(el, _sorted_props(el, "rot_")),
+        "features_dc": _stack(el, _sorted_props(el, "f_dc_"))[:, np.newaxis, :],
+        "features_rest": (_stack(el, f_rest_names) if f_rest_names
+                          else np.zeros((len(xyz), 0), dtype=np.float32)),
+    })
+    scaling = arrays["scaling"]
     if scaling.shape[1] == 3:
         scaling = _surfel_scales_from_3(scaling, source)
     elif scaling.shape[1] != 2:
         raise ValueError(f"{source}: expected 2 or 3 scale_ properties, got {scaling.shape[1]}")
+    arrays["scaling"] = scaling
     # On for both layouts: spirula's own eval renders of 3-scale models match
     # ~10 dB better with the low-pass than without (measured, docs/rasterizer.md).
     if surfel_lowpass is None:
         surfel_lowpass = _lowpass_from_comments(comments, True)
-    rotation = _sanitize(_stack(el, _sorted_props(el, "rot_")), "rotation")
-    features_dc = _sanitize(_stack(el, _sorted_props(el, "f_dc_")), "f_dc")[:, np.newaxis, :]
 
     degree = _detect_sh_degree_from_element(el, source=source) if sh_degree < 0 else sh_degree
-    f_rest_names = _sorted_props(el, "f_rest_")
+    f_rest_flat = arrays["features_rest"]
     if f_rest_names:
-        f_rest_flat = _sanitize(_stack(el, f_rest_names), "f_rest")
         k = (degree + 1) ** 2 - 1
         if f_rest_flat.shape[1] != 3 * k:
             raise ValueError(
@@ -162,14 +161,9 @@ def _gaussian_model_from_element(
                 f"{f_rest_flat.shape[1]}. Pass sh_degree=-1 to auto-detect, or check that this "
                 "PLY hasn't already been degree-reduced by another tool."
             )
-        features_rest = f_rest_flat.reshape((-1, 3, k)).transpose(0, 2, 1)
+        arrays["features_rest"] = f_rest_flat.reshape((-1, 3, k)).transpose(0, 2, 1)
     else:
-        features_rest = np.zeros((xyz.shape[0], 0, 3), dtype=np.float32)
-
-    arrays = {
-        "xyz": xyz, "opacity": opacity, "scaling": scaling,
-        "rotation": rotation, "features_dc": features_dc, "features_rest": features_rest,
-    }
+        arrays["features_rest"] = np.zeros((f_rest_flat.shape[0], 0, 3), dtype=np.float32)
     # Before compression, not after: pruning shrinks N, so compression
     # (fp16 conversion, SH truncation) then has less to do.
     arrays, n_pruned = prune_low_opacity(arrays, opacity_threshold)

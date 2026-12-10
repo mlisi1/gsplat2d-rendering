@@ -30,9 +30,11 @@ def depth_to_points(camera: Camera, depth: torch.Tensor) -> torch.Tensor:
     projection_matrix = c2w.T @ camera.full_proj_transform
     intrins = (projection_matrix @ ndc2pix)[:3, :3].T
 
+    # Through pixel centres (camera.py: pixel i spans [i, i + 1)), the rays
+    # the kernel cast.
     grid_x, grid_y = torch.meshgrid(
-        torch.arange(W, device=device).float(),
-        torch.arange(H, device=device).float(),
+        torch.arange(W, device=device).float() + 0.5,
+        torch.arange(H, device=device).float() + 0.5,
         indexing="xy",
     )
     pixels = torch.stack([grid_x, grid_y, torch.ones_like(grid_x)], dim=-1).reshape(-1, 3)

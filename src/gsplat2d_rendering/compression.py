@@ -32,16 +32,45 @@ from gsplat2d_rendering._log import warning
 FP16_MAX = 65504.0
 
 
+# A logit/log-scale fp16 holds that the kernel treats as invisible/negligible.
+_DEAD = 30.0
+_GEOMETRY = ("xyz", "scaling", "rotation")
+
+
+def neutralize_nonfinite(arrays: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Makes every value finite without making anything visible that wasn't.
+    A row with a non-finite position, scale or rotation, or a NaN opacity,
+    becomes a dead splat at the origin: zero quaternion (the kernel culls
+    it), opacity logit -30, log scales -30. An infinite opacity logit is
+    clamped to +-30; non-finite colour coefficients become 0. Zeroing each
+    value instead turned opacity -inf (invisible) into 0.5 and a NaN log
+    scale into a 1-unit disc. Works on the 3-scale layout too."""
+    arrays = dict(arrays)
+    n = arrays["xyz"].shape[0]
+    dead = np.isnan(arrays["opacity"].reshape(n, -1)).any(axis=1)
+    for name in _GEOMETRY:
+        dead |= ~np.isfinite(arrays[name].reshape(n, -1)).all(axis=1)
+    if dead.any():
+        warning(__name__, f"{int(dead.sum()):,} splats have a non-finite position, scale, "
+                "rotation or opacity: made invisible")
+        for name, value in (("xyz", 0.0), ("scaling", -_DEAD), ("rotation", 0.0), ("opacity", -_DEAD)):
+            arrays[name] = arrays[name].copy()
+            arrays[name][dead] = value
+    arrays["opacity"] = np.clip(arrays["opacity"], -_DEAD, _DEAD)
+    for name in ("features_dc", "features_rest"):
+        bad = ~np.isfinite(arrays[name])
+        if bad.any():
+            warning(__name__, f"{name}: zeroing {int(bad.sum()):,} NaN/Inf values")
+            arrays[name] = np.where(bad, 0.0, arrays[name]).astype(arrays[name].dtype)
+    return arrays
+
+
 def to_fp16_safe(arr: np.ndarray, label: str = "") -> np.ndarray:
-    """Converts to float16 (NaN/Inf zeroed, overflow clipped at the 99.9th
-    percentile first since fp16's dynamic range is much narrower than
-    fp32's -- see FP16_MAX). Returned as float16, genuinely smaller than
-    the input, not round-tripped back to float32."""
+    """Converts to float16, overflow clipped at the 99.9th percentile first
+    since fp16's dynamic range is much narrower than fp32's (see
+    FP16_MAX). Expects finite input (`neutralize_nonfinite`). Returned as
+    float16, genuinely smaller than the input."""
     arr = arr.astype(np.float32)
-    n_bad = int(np.sum(~np.isfinite(arr)))
-    if n_bad > 0:
-        warning(__name__, f"{label}: zeroing {n_bad:,} NaN/Inf values before fp16 conversion")
-        arr = np.where(np.isfinite(arr), arr, 0.0)
     max_abs = float(np.abs(arr).max()) if arr.size else 0.0
     if max_abs > FP16_MAX:
         threshold = float(min(np.percentile(np.abs(arr), 99.9), FP16_MAX))
