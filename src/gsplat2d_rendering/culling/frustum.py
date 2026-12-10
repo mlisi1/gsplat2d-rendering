@@ -60,12 +60,13 @@ SPLAT_REACH_SIGMAS = 3.33
 LOWPASS_BLOB_PIXELS = SPLAT_REACH_SIGMAS * 0.70710678 + 0.5
 
 
-def lowpass_pad_ndc(width: int, height: int) -> tuple[float, float]:
+def lowpass_pad_ndc(width: int, height: int, lowpass_scale: float = 1.0) -> tuple[float, float]:
     """`visible_leaf_mask_torch`'s pad for low-pass models. A blob has a
     fixed pixel size, so a tiny splat centred just outside the image still
     draws inside it, however far away; no world-space growth of the leaf
-    boxes covers that at every depth."""
-    return 2.0 * LOWPASS_BLOB_PIXELS / width, 2.0 * LOWPASS_BLOB_PIXELS / height
+    boxes covers that at every depth. `lowpass_scale`: the kernel's."""
+    r = LOWPASS_BLOB_PIXELS * lowpass_scale
+    return 2.0 * r / width, 2.0 * r / height
 
 
 def padded_aabbs(node_aabbs: torch.Tensor, pad: float) -> torch.Tensor:

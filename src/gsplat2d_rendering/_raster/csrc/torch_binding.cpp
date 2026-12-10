@@ -67,7 +67,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   TORCH_CHECK(features_rest.dim() == 3 && features_rest.size(0) == n && features_rest.size(2) == 3,
               "features_rest must be [N,K,3]");
   TORCH_CHECK(w2c.size() == 12 && intr.size() == 4 && campos.size() == 3 &&
-                  thresholds.size() == 4 && background.size() == 3,
+                  thresholds.size() == 5 && background.size() == 3,
               "bad camera/option vector sizes");
   for (auto* t : {&means, &quats, &log_scales, &opacity_logits, &features_dc, &features_rest})
     check(*t, "input", dev);
@@ -127,6 +127,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   opt.alpha_max = (float)thresholds[1];
   opt.t_min = (float)thresholds[2];
   opt.max_sigma = (float)thresholds[3];
+  opt.lowpass_scale = (float)thresholds[4];
   for (int i = 0; i < 3; ++i) opt.background[i] = (float)background[i];
 
   auto f32 = torch::TensorOptions().dtype(torch::kFloat32).device(dev);

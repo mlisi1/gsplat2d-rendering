@@ -162,8 +162,9 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
     }
   }
   if (opt.lowpass) {
-    // Screen-space blob 2*|d|^2 <= r2, i.e. a circle of radius r/sqrt(2).
-    float rl = r * 0.70710678f + footprint_pad(r);
+    // Screen-space blob 2*|d|^2 / s^2 <= r2, a circle of radius s*r/sqrt(2).
+    float rb = r * 0.70710678f * opt.lowpass_scale;
+    float rl = rb + footprint_pad(r * opt.lowpass_scale);
     if (have_conic) {
       x_lo = fminf(x_lo, cx_px - rl - 0.5f);
       x_hi = fmaxf(x_hi, cx_px + rl - 0.5f);

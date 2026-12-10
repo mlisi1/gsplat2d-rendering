@@ -115,15 +115,16 @@ def test_leaf_culling_matches_brute_force(scene, cam):
     assert 0 < culled.num_rendered < N
 
 
-@pytest.mark.parametrize("lowpass", [True, False])
-def test_lowpass_blob_past_the_edge_is_kept(lowpass):
-    """Tiny, far splats centred up to 2.5 px right of the image: only their
-    low-pass blob reaches in, which no world-space growth of the leaf boxes
-    covers. Clusters in view and behind the camera make the octree split."""
+@pytest.mark.parametrize("lowpass,scale", [(True, 1.0), (True, 2.0), (False, 1.0)])
+def test_lowpass_blob_past_the_edge_is_kept(lowpass, scale):
+    """Tiny, far splats centred up to 2.5 px (times `lowpass_scale`) right
+    of the image: only their low-pass blob reaches in, which no world-space
+    growth of the leaf boxes covers. Clusters in view and behind the camera
+    make the octree split."""
     g = torch.Generator().manual_seed(0)
     n = 2000
     z = 20 + 10 * torch.rand(n, generator=g)
-    u = K.width + 2.5 * torch.rand(n, generator=g)
+    u = K.width + 2.5 * scale * torch.rand(n, generator=g)
     v = K.height * torch.rand(n, generator=g)
     edge = torch.stack([(u - K.cx) / K.fx * z, (v - K.cy) / K.fy * z, z], 1)
     inside = torch.rand(n, 3, generator=g) * torch.tensor([4.0, 4.0, 1.0]) + torch.tensor([-2, -2, 25])
@@ -139,8 +140,8 @@ def test_lowpass_blob_past_the_edge_is_kept(lowpass):
         surfel_lowpass=lowpass)
     octree = _octree(model)
     cam = gs2d.Camera.from_w2c(np.eye(3), np.zeros(3), K)
-    brute = _render(SplatRenderer(model), cam)
-    culled = _render(SplatRenderer(model, octree=octree), cam)
+    brute = _render(SplatRenderer(model), cam, lowpass_scale=scale)
+    culled = _render(SplatRenderer(model, octree=octree), cam, lowpass_scale=scale)
     assert_same(brute, culled)
     assert culled.num_rendered < m
     if lowpass:

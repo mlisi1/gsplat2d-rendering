@@ -85,6 +85,15 @@ wins, or the ray misses the plane (`|d · n| < 1e-12` or `τ <= near_z`),
 edge-on disc's plane hit can be arbitrarily far from the disc, and using
 it put depths of ~100 into a scene 3 units away during testing.
 
+The blob is sized in the pixels the model was trained at. A frame
+rendered at k times that resolution (supersampling) passes
+`lowpass_scale = k`: `ρ = 2·|d|²/k²`, and the blob's tile footprint and
+the culling pad grow to match. At k = 1 the image is bit-identical to
+before. Without it a supersampled sub-pixel splat covered 1/k² of its
+trained area: bonsai/garden 2× renders scored 42.2/31.3 dB against
+spirula's eval renders, against 48.3/37.9 dB with it (native:
+49.0/38.3). It costs ~1% at 2× and 3× (2% more pairs, Crosslab).
+
 `GaussianModel.surfel_lowpass` says which a model needs. It defaults to
 true for every PLY layout, overridable with a `comment surfel_lowpass 0|1`
 header line (which `write_gaussian_model` writes). The plan this kernel was

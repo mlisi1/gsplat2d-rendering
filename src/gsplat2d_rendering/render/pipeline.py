@@ -120,7 +120,7 @@ class Renderer:
                 ss.supersample_camera(camera, k) if k > 1 else camera,
                 render_mode=render_mode, point_size=point_size, sparsity=sparsity,
                 bounds=bounds, min_opacity=min_opacity, depth_ratio=depth_ratio,
-                want_rgb8=k == 1,
+                want_rgb8=k == 1, lowpass_scale=k,
             )
             if k > 1:
                 output = self._reduce(output, k)

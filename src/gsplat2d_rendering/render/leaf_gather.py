@@ -46,7 +46,7 @@ def leaf_cull_boxes(node_offsets: torch.Tensor, model):
 
 def visible_leaves(reach_aabbs: torch.Tensor, opaque_aabbs: torch.Tensor,
                    centre_aabbs: torch.Tensor, camera, *, lowpass: bool, render_mode: str,
-                   point_size: float) -> torch.Tensor:
+                   point_size: float, lowpass_scale: float = 1.0) -> torch.Tensor:
     """[L] bool: leaves with any splat the kernel can draw from `camera`.
     `reach_aabbs` bound each splat's own reach (`splat_reach_aabbs`);
     disk mode draws every splat opaque, so it uses `opaque_aabbs` (each
@@ -57,7 +57,7 @@ def visible_leaves(reach_aabbs: torch.Tensor, opaque_aabbs: torch.Tensor,
         reach_aabbs = opaque_aabbs
     elif render_mode == "point":
         reach_aabbs = padded_aabbs(centre_aabbs, SPLAT_REACH_SIGMAS * point_size)
-    pad = lowpass_pad_ndc(camera.width, camera.height) if lowpass else (0.0, 0.0)
+    pad = lowpass_pad_ndc(camera.width, camera.height, lowpass_scale) if lowpass else (0.0, 0.0)
     return visible_leaf_mask_torch(reach_aabbs, camera.full_proj_transform, pad)
 
 

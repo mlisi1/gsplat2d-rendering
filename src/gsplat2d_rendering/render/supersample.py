@@ -5,8 +5,12 @@ reduce each k x k block to one pixel on the GPU before quantisation.
 The kernel point-samples each pixel at its centre, so detail finer than a
 pixel (blinds, grating, low-pass blobs) aliases and shimmers as the camera
 moves; averaging k^2 samples integrates over the pixel instead. 2x costs
-about 1.5-2x the frame time and buys ~11 dB against a 4x4 reference
-(Crosslab, 640x480), spatially and frame to frame.
+about 2-2.5x the frame time.
+
+A low-pass model's blob has its trained size in native pixels, so the
+fine frame is rendered with `lowpass_scale=k`. At the fine pixels' own
+size, each sub-pixel splat covered 1/k^2 of its trained area after the
+reduction: 7 dB further from the trainer's own renders on two models.
 
 Pixel centres sit at i + 0.5 (camera.py), so scaling the image size, focal
 lengths and principal point by k makes native pixel i exactly sub-pixels

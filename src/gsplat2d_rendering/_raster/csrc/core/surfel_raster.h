@@ -51,6 +51,10 @@ struct SurfelCamera {
 
 struct SurfelOptions {
   bool lowpass = false;      // 2DGS screen-space low-pass
+  // The low-pass blob's radius in pixels times this. A model's blob has its
+  // trained size in the pixels it was trained at, so a frame rendered at k
+  // times that resolution (supersampling) passes k.
+  float lowpass_scale = 1.f;
   bool aux = false;          // normal + median depth outputs
   // Draw the in-front part of discs whose cutoff footprint crosses the near
   // plane. Off (the default) culls them: they need a whole-image footprint,

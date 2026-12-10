@@ -107,13 +107,21 @@ point. It defaults to the image centre, with pixel `(i, j)` centred at
   detail finer than a pixel, at roughly k² times the raster work. Colour
   and alpha are box means. Depth is the nearest sub-sample that hit
   anything, not a mean, so depth edges get no in-between "flying" pixels;
-  normal and median depth come from that same sub-sample. Measured
-  against 4×4, worst view (2×: 2.1–2.6× the frame time, 3×: 4–5×):
+  normal and median depth come from that same sub-sample. A low-pass
+  model's blob keeps its trained size in native pixels (the kernel's
+  `lowpass_scale = k`); left at the fine pixels' size, sub-pixel splats
+  covered 1/k² of their trained area. 2× costs 2.1–2.6× the frame time,
+  3× 4–5×. Mean PSNR against the trainer's own renders of its eval views
+  and against the photos (spirula models, 2026-12-10):
 
-  | | native | 2× | 3× |
-  |---|---|---|---|
-  | Crosslab, 1280×720 orbit | 49.8 dB, 5.8 ms | 65.4 dB, 12.2 ms | 72.7 dB, 23.2 ms |
-  | bonsai, 1559×1039 eval views | 40.3 dB, 5.6 ms | 53.6 dB, 14.8 ms | 64.6 dB, 28.2 ms |
+  | | native | 2× | 3× | 2×, blob not scaled |
+  |---|---|---|---|---|
+  | bonsai, 37 views: vs trainer / vs photo | 49.0 / 28.9 dB | 48.3 / 28.9 | 48.1 / 28.9 | 42.2 / 28.7 |
+  | garden, 24 views: vs trainer / vs photo | 38.3 / 25.4 dB | 37.9 / 25.4 | 37.8 / 25.4 | 31.3 / 24.4 |
+
+  Supersampled frames stay as close to the photos as native ones while
+  aliasing less; the trainer's renders are point-sampled at native
+  resolution, so they are not the anti-aliased target.
 - **`near_crossing`**: draws the in-front part of discs that cross the near
   plane. Off by default: the previous renderer never drew them, and each
   one costs a whole-image footprint.

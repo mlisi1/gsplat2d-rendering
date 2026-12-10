@@ -54,7 +54,8 @@ def test_reduction_matches_manual(scene, cam):
     model, _ = scene
     k = 2
     res = gs2d.Renderer(model, with_extras=True, supersample=k).render(CAMS[cam])
-    fine = SplatRenderer(model, with_extras=True).render(ss.supersample_camera(CAMS[cam], k))
+    fine = SplatRenderer(model, with_extras=True).render(ss.supersample_camera(CAMS[cam], k),
+                                                         lowpass_scale=k)
     assert res.rgb.shape == (K.height, K.width, 3)
     rgb = torch.nn.functional.avg_pool2d(fine.rgb[None], k)[0]
     np.testing.assert_array_equal(res.rgb, ss.to_rgb8(rgb).cpu().numpy())
@@ -83,6 +84,26 @@ def test_culled_equals_brute(scene, cam):
     culled = gs2d.Renderer(model, octree=octree, supersample=2).render(CAMS[cam])
     np.testing.assert_array_equal(brute.rgb, culled.rgb)
     np.testing.assert_array_equal(brute.depth, culled.depth)
+
+
+@pytest.mark.parametrize("k", [2, 3])
+def test_subpixel_splat_keeps_its_trained_weight(k):
+    """A low-pass model's blob is sized in the pixels it was trained at. A
+    lone sub-pixel splat must cover about as much of the native image
+    (summed alpha) supersampled as at native resolution, not 1/k^2 of it."""
+    one = lambda t: t.cuda()[None]
+    model = gs2d.GaussianModel(
+        xyz=one(torch.tensor([0.013, -0.021, 10.0])), raw_opacity=one(torch.tensor([0.0])),
+        raw_scaling=one(torch.tensor([-9.0, -9.0])), raw_rotation=one(torch.tensor([1.0, 0, 0, 0])),
+        features_dc=one(torch.ones(1, 3)), features_rest=torch.zeros(1, 0, 3, device="cuda"),
+        active_sh_degree=0)
+    cam = gs2d.Camera.from_w2c(np.eye(3), np.zeros(3), K)
+    native = gs2d.Renderer(model, with_extras=True).render(cam).alpha.sum()
+    sampled = gs2d.Renderer(model, with_extras=True, supersample=k).render(cam).alpha.sum()
+    assert sampled == pytest.approx(native, rel=0.03)
+    fine = SplatRenderer(model, with_extras=True).render(ss.supersample_camera(cam, k))
+    shrunk = fine.alpha.sum().item() / k ** 2  # the blob left at fine-pixel size
+    assert shrunk < native / (k * k) * 1.1
 
 
 def test_rejects_bad_factor(scene):

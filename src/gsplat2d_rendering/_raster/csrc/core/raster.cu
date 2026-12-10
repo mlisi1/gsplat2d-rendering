@@ -33,6 +33,7 @@ __global__ void __launch_bounds__(kBlock)
   bool done = !inside;
   const float rho_max = opt.max_sigma > 0.f ? opt.max_sigma * opt.max_sigma : INFINITY;
   const float log_alpha_min = logf(opt.alpha_min);
+  const float blob_k = 2.f / (opt.lowpass_scale * opt.lowpass_scale);
 
   for (int base = 0; base < todo; base += kBlock) {
     if (__syncthreads_count(done) == kBlock) break;
@@ -67,7 +68,7 @@ __global__ void __launch_bounds__(kBlock)
       if (LOWPASS) {
         float4 b = s_blob[j];
         float ex = fx_px - b.x, ey = fy_px - b.y;
-        float rho_px = 2.f * (ex * ex + ey * ey);
+        float rho_px = blob_k * (ex * ex + ey * ey);
         if (rho_px < rho) {
           rho = rho_px;
           tau = b.z;

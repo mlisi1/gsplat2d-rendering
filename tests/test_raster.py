@@ -65,6 +65,21 @@ def test_modes_match_reference(lowpass, aux, fast, half):
     assert_close(ref, out, aux)
 
 
+@pytest.mark.parametrize("scale,fast", [(0.5, False), (2.0, False), (3.0, True)])
+def test_lowpass_scale_matches_reference(scale, fast):
+    """Tiny splats, so the blob decides most of their footprint."""
+    means, quats, ls, logits, dc, rest = random_scene(1500, sh_degree=1, seed=11)
+    scene = (means, quats, ls - 3.0, logits, dc, rest)
+    ref, out = run_both(scene, 1, W2C, lowpass=True, aux=True, fast_sort=fast,
+                        lowpass_scale=scale)
+    errs = max_err(ref, out, True)
+    assert all(e <= TOL for k, e in errs.items() if k != "median_depth"), errs
+    # Median depth jumps where T crosses 0.5: float vs float64 can flip a
+    # pixel sitting on that tie.
+    off = (out.median_depth.double().cpu() - ref["median_depth"]).abs() > 1e-4 * ref["median_depth"].abs().clamp_min(1)
+    assert int(off.sum()) <= 2
+
+
 @pytest.mark.parametrize("max_sigma", [2.0, 3.0])
 @pytest.mark.parametrize("lowpass", [False, True])
 def test_max_sigma(max_sigma, lowpass):

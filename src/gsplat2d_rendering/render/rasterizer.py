@@ -173,7 +173,7 @@ class SplatRenderer:
         self, camera: Camera, *, render_camera: Camera | None = None,
         render_mode: RenderMode = "gaussian", point_size: float = 0.01,
         sparsity: int = 1, bounds: Bounds | None = None, min_opacity: float = 0.0,
-        depth_ratio: float = 0.0, want_rgb8: bool = False,
+        depth_ratio: float = 0.0, want_rgb8: bool = False, lowpass_scale: float = 1.0,
     ) -> RenderOutput:
         """`render_mode`/`point_size`: see render/display_modes.py.
         `sparsity`: render every Nth candidate splat (1 = disabled).
@@ -192,7 +192,10 @@ class SplatRenderer:
         the splat set one camera would select from a different camera's
         viewpoint, e.g. an external/debug view for auditing culling.
         `want_rgb8`: also return a [H, W, 3] uint8 image written by the
-        kernel, saving display callers a separate convert-and-permute."""
+        kernel, saving display callers a separate convert-and-permute.
+        `lowpass_scale`: k when the cameras have k times the pixels the
+        model was trained at (supersampling), so a low-pass model's blob
+        keeps its trained size; see `rasterize`."""
         self.profiler.start()
         lap = self.profiler.lap
         model = self.model
@@ -203,7 +206,7 @@ class SplatRenderer:
             leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._opaque_aabbs_gpu,
                                       self._centre_aabbs_gpu, camera,
                                       lowpass=model.surfel_lowpass, render_mode=render_mode,
-                                      point_size=point_size)
+                                      point_size=point_size, lowpass_scale=lowpass_scale)
         lap("cull")
 
         sel = select_rows(
@@ -230,7 +233,7 @@ class SplatRenderer:
             lowpass=model.surfel_lowpass, aux=aux,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
             near_crossing=self.near_crossing, index=index, row_ranges=row_ranges,
-            fast_sort=self.fast_sort,
+            fast_sort=self.fast_sort, lowpass_scale=lowpass_scale,
         )
         if count is not None:
             # rasterize already synchronized past the copy, so this is free.

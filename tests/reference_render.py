@@ -30,7 +30,7 @@ def reference_render(
     w2c, fx, fy, cx, cy, width, height, campos, near_z=0.01,
     lowpass=True, aux=False, background=(0.0, 0.0, 0.0),
     alpha_min=1.0 / 255.0, alpha_max=0.99, t_min=1e-4, max_sigma=0.0,
-    near_crossing=False,
+    near_crossing=False, lowpass_scale=1.0,
 ):
     """Same arguments as gsplat2d_rendering._raster.rasterize (minus the
     performance-only flags). Returns a dict of float64 CPU tensors:
@@ -106,7 +106,9 @@ def reference_render(
             # Where the screen-space blob wins (or the ray misses the
             # plane), the splat acts as a blob at its centre's depth; the
             # plane hit there can be arbitrarily far for a near edge-on disc.
-            rho_px = 2.0 * ((px - centre[j, 0]) ** 2 + (py - centre[j, 1]) ** 2)
+            # lowpass_scale: the blob's radius in pixels times this, so
+            # a k-times supersampled frame keeps the trained blob's size.
+            rho_px = 2.0 * ((px - centre[j, 0]) ** 2 + (py - centre[j, 1]) ** 2) / lowpass_scale ** 2
             use_px = rho_px < rho
             rho = torch.where(use_px, rho_px, rho)
             tau = torch.where(use_px, p[j, 2], tau)

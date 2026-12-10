@@ -55,6 +55,7 @@ bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOpt
     return false;
   if (!(cam.fx > 0.f) || !(cam.fy > 0.f) || !(cam.near_z > 0.f)) return false;
   if (!(opt.alpha_min > 0.f) || !(opt.alpha_max <= 1.f)) return false;
+  if (opt.lowpass && !(opt.lowpass_scale > 0.f && isfinite(opt.lowpass_scale))) return false;
   if (!out.rgb || !out.depth || !out.alpha) return false;
   if (opt.aux && (!out.normal || !out.median_depth)) return false;
   return true;

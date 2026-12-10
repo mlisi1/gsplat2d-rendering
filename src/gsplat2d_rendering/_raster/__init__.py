@@ -42,6 +42,7 @@ def rasterize(
     alpha_min: float = 1.0 / 255.0, alpha_max: float = 0.99, t_min: float = 1e-4,
     max_sigma: float = 0.0, near_crossing: bool = False, index: torch.Tensor | None = None,
     row_ranges: tuple[torch.Tensor, torch.Tensor] | None = None, fast_sort: bool = False,
+    lowpass_scale: float = 1.0,
 ) -> RasterOutput:
     """`w2c`: [3, 4] world-to-camera (x_cam = R x_world + t, OpenCV axes),
     any array-like; `campos`: world camera centre (SH view directions).
@@ -59,7 +60,10 @@ def rasterize(
     (e.g. octree leaves); rows in ranges whose flag is False are skipped,
     which culls with no per-frame index at all. `fast_sort`: sort on a
     32-bit key with a log-depth code, about half the sort time; splats
-    within ~1e-5 relative depth may swap order (a handful of pixels)."""
+    within ~1e-5 relative depth may swap order (a handful of pixels).
+    `lowpass_scale`: the low-pass blob's pixel radius times this; pass k
+    when rendering at k times the resolution the model's blob is sized for
+    (supersampling), so it keeps its trained size."""
     if _C is None:
         raise ImportError(
             "gsplat2d_rendering._raster._C is not built; run "
@@ -86,7 +90,8 @@ def rasterize(
     rgb, depth, alpha, normal, median, out8, pairs = _C.rasterize(
         *ins, int(sh_degree), w2c_flat, [float(fx), float(fy), float(cx), float(cy)],
         int(width), int(height), float(near_z), campos_l, bool(lowpass), bool(aux),
-        bool(near_crossing), bool(rgb8), bool(fast_sort), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma)],
+        bool(near_crossing), bool(rgb8), bool(fast_sort), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma),
+         float(lowpass_scale)],
         [float(b) for b in background], index,
         *(row_ranges if row_ranges is not None else (None, None)),
     )
