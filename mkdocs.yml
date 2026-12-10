@@ -4,39 +4,76 @@ site_url: https://mlisi1.github.io/gsplat2d-rendering/
 repo_url: https://github.com/mlisi1/gsplat2d-rendering
 repo_name: mlisi1/gsplat2d-rendering
 edit_uri: ""
+copyright: Apache-2.0
 
-# docs/ also holds local, untracked notes: publish only these pages.
+# Local, untracked notes (plans, test-data paths) live at the top of docs/:
+# publish only the top-level pages listed here, and everything in subfolders.
 exclude_docs: |
-  *.md
-  !index.md
-  !rasterizer.md
+  /*.md
+  !/index.md
+  !/rasterizer.md
+  !/development.md
 
 nav:
-  - Guide: index.md
-  - Rasterizer internals: rasterizer.md
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Quickstart: getting-started/quickstart.md
+  - User guide:
+      - Loading models: guide/models.md
+      - Cameras: guide/cameras.md
+      - Rendering: guide/rendering.md
+      - Large scenes: guide/large-scenes.md
+      - Chunk streaming: guide/streaming.md
+      - Profiling and logging: guide/profiling.md
+      - C++ use: guide/cpp.md
+  - Reference:
+      - API reference: reference/api.md
+      - Benchmarks: reference/benchmarks.md
+  - Internals:
+      - Architecture: internals/architecture.md
+      - Rasterizer: rasterizer.md
+      - Development: development.md
 
 theme:
   name: material
-  # SLSO8 by Luis Miguel Maldonado (lospec.com/palette-list/slso8).
+  font:
+    text: Inter
+    code: JetBrains Mono
+  icon:
+    logo: material/blur
   palette:
-    - scheme: slso8-light
+    - scheme: site-light
       toggle: {icon: material/weather-night, name: Dark mode}
-    - scheme: slso8-dark
+    - scheme: site-dark
       toggle: {icon: material/weather-sunny, name: Light mode}
   features:
+    - navigation.tabs
     - navigation.sections
     - navigation.top
+    - navigation.footer
+    - navigation.indexes
     - toc.follow
     - content.code.copy
+    - content.tabs.link
+    - search.suggest
     - search.highlight
 
 extra_css:
-  - stylesheets/slso8.css
+  - stylesheets/palette.css
+  - stylesheets/theme.css
 
 markdown_extensions:
   - admonition
+  - attr_list
+  - def_list
+  - md_in_html
   - tables
   - toc: {permalink: true}
+  - pymdownx.details
   - pymdownx.highlight
   - pymdownx.superfences
-  - pymdownx.snippets: {check_paths: true}
+  - pymdownx.tabbed: {alternate_style: true}
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg

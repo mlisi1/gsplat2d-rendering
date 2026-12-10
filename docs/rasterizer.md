@@ -35,6 +35,7 @@ _raster/
         ├── math.cuh         vector helpers, quaternion columns, real SH
         ├── preprocess.cuh   tile coverage shared by count and emit
         ├── preprocess.cu    per-splat transform, cull, colour, footprint
+        ├── gaussian3d.cuh   3D Gaussian (EWA) footprint, for preprocess
         ├── binning.cu       pair emission, tile ranges
         ├── raster.cu        per-tile compositing
         ├── render.cu        surfel_render: preprocess -> scan -> emit -> sort -> ranges -> raster
@@ -97,16 +98,16 @@ rendered at k times that resolution (supersampling) passes
 `lowpass_scale = k`: `ρ = 2·|d|²/k²`, and the blob's tile footprint and
 the culling pad grow to match. At k = 1 the image is bit-identical to
 before. Without it a supersampled sub-pixel splat covered 1/k² of its
-trained area: bonsai/garden 2× renders scored 42.2/31.3 dB against
+trained area: indoor/outdoor-scene 2× renders scored 42.2/31.3 dB against
 spirula's eval renders, against 48.3/37.9 dB with it (native:
-49.0/38.3). It costs ~1% at 2× and 3× (2% more pairs, Crosslab).
+49.0/38.3). It costs ~1% at 2× and 3× (2% more pairs, a large indoor scan).
 
 `GaussianModel.surfel_lowpass` says which a model needs. It defaults to
 true for every PLY layout, overridable with a `comment surfel_lowpass 0|1`
 header line (which `write_gaussian_model` writes). The plan this kernel was
 built from assumed spirula's 3-scale models render without it, but spirula's
-own eval renders say otherwise. Against them, bonsai views 3 and 10 score
-49.0 / 49.2 dB with low-pass on and 39.3 / 42.0 dB with it off; garden
+own eval renders say otherwise. Against them, two views of an indoor scene score
+49.0 / 49.2 dB with low-pass on and 39.3 / 42.0 dB with it off; two outdoor-scene
 views score 37.7 / 38.5 dB on and 28.7 / 29.7 dB off.
 
 ## Footprint
@@ -184,7 +185,7 @@ axis (16 more bytes per splat: the axis, and the footprint's interval on
 it, low-pass circle included), on top of the box test when staging a
 batch. Bit-identical images, but slower in alternating A/B runs of the
 two builds: 5M splats culled 7.46 → 7.70 ms, brute 8.06 → 8.26 ms;
-Crosslab culled 5.93 → 6.21 ms. Most splats are a pixel or two across,
+a large indoor scan culled 5.93 → 6.21 ms. Most splats are a pixel or two across,
 so the box already rejects nearly every patch the ellipse would, and
 the extra load per staged splat costs more than the few skips save.
 
@@ -227,10 +228,10 @@ r1 = conic, r3 = (rgb, log o'); the raster stage loads only those three.
 
 **The Jacobian clamp is not optional.** Unclamped, a large Gaussian far
 off-axis gets an affine footprint that smears across the image: spirula's
-3DGS bonsai/garden scored 11.2 / 12.4 dB against spirula's own eval
+3DGS indoor/outdoor scenes scored 11.2 / 12.4 dB against spirula's own eval
 renders. Clamped (2026-12-10, mean / worst view):
 
-| clamp | bonsai | garden |
+| clamp | indoor | outdoor |
 |---|---|---|
 | 1.2 | 51.16 / 51.06 | 51.23 / 50.76 |
 | **1.3** | **51.14 / 51.12** | **51.13 / 51.12** |
@@ -247,7 +248,7 @@ both models (all views); 3.73 / 2.47 ms brute, fp16 49.5 / 42.0 dB.
 `rasterization()` in a separate environment, outputs only, same views,
 float images, 2026-12-10):
 
-| | bonsai (37 views) | garden (24 views) |
+| | indoor (37 views) | outdoor (24 views) |
 |---|---|---|
 | RGB, classic: mean / worst view | 83.1 / 74.9 dB | 77.1 / 74.3 dB |
 | RGB, antialiased: mean / worst view | 84.9 / 74.9 dB | 82.3 / 78.2 dB |
@@ -289,7 +290,7 @@ the times compare different jobs.
 
    | | sort ms | frame ms | PSNR vs default | pixels off > 1/255 |
    |---|---|---|---|---|
-   | bonsai, 1559×1039 | 0.70 → 0.27 | 4.85 → 4.65 | 73 dB | |
+   | indoor scene, 1559×1039 | 0.70 → 0.27 | 4.85 → 4.65 | 73 dB | |
    | 7.2M splats, 720p | 1.42 → 0.66 | 6.20 → 5.35 | 53 dB | 0–0.07% |
    | 5M splats, 720p | 1.75 → 0.86 | 9.70 → ~9.4 | 79 dB | |
 

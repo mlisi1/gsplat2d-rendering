@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""General-purpose rendering for trained 2D Gaussian Splatting (surfel)
-models: load a PLY, optionally build an octree for culling, render from
-any camera pose with the library's own surfel rasterizer. See README.md.
+"""Rendering for trained 2D Gaussian Splatting (surfel) and 3D Gaussian
+Splatting (3DGS) models: load a PLY, optionally build an octree for
+culling, render from any camera pose with the library's own rasterizer.
+Documentation: https://mlisi1.github.io/gsplat2d-rendering/
 """
 from gsplat2d_rendering._log import (
     NORMAL,

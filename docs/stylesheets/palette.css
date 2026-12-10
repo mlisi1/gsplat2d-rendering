@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Colour roles (theme.css maps them onto Material): neutral greys, one blue. */
+[data-md-color-scheme="site-light"] {
+  --pal-bg: #ffffff;
+  --pal-surface: #f6f8fa;
+  --pal-border: #d8dee4;
+  --pal-text: #1f2328;
+  --pal-muted: #59636e;
+  --pal-heading: #0d1117;
+  --pal-link: #0969da;
+  --pal-accent: #0969da;
+  --pal-accent-text: #0550ae;
+  --pal-header-bg: #ffffff;
+  --pal-header-fg: #1f2328;
+  --pal-hero-from: #0969da;
+  --pal-hero-to: #8250df;
+}
+[data-md-color-scheme="site-dark"] {
+  --pal-bg: #0d1117;
+  --pal-surface: #151b23;
+  --pal-border: #30363d;
+  --pal-text: #e6edf3;
+  --pal-muted: #9198a1;
+  --pal-heading: #f0f6fc;
+  --pal-link: #4493f8;
+  --pal-accent: #4493f8;
+  --pal-accent-text: #79c0ff;
+  --pal-header-bg: #010409;
+  --pal-header-fg: #f0f6fc;
+  --pal-hero-from: #4493f8;
+  --pal-hero-to: #ab7df8;
+}
