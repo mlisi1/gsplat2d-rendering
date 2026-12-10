@@ -7,3 +7,4 @@ dist/
 *.idx.npz
 *.md
 *.so
+site/
