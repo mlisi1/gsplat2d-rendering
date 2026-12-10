@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""In-memory 2D Gaussian Splat model: raw optimized tensors + the activation
-functions that turn them into renderable quantities.
+"""In-memory Gaussian splat model -- 2DGS surfels or 3DGS Gaussians: raw
+optimized tensors + the activation functions that turn them into renderable
+quantities. The primitive follows from the scale count: 2 log scales per
+splat are surfels (discs), 3 are 3D Gaussians.
 
 Deliberately holds only what a *trained* model needs at render time -- no
 optimizer state, no densification, no training-only bookkeeping. Activation
@@ -29,7 +31,7 @@ from gsplat2d_rendering._log import info, verbose
 class GaussianModel:
     xyz: torch.Tensor              # [N, 3]
     raw_opacity: torch.Tensor      # [N, 1], pre-sigmoid
-    raw_scaling: torch.Tensor      # [N, 2], pre-exp (log-space), in-plane axes only
+    raw_scaling: torch.Tensor      # [N, 2] surfel / [N, 3] 3DGS, pre-exp (log-space)
     raw_rotation: torch.Tensor     # [N, 4], un-normalized quaternion (w, x, y, z)
     features_dc: torch.Tensor      # [N, 1, 3]
     features_rest: torch.Tensor    # [N, K, 3]
@@ -38,6 +40,23 @@ class GaussianModel:
     # with the wrong setting thins or fattens sub-pixel splats, so it
     # travels with the data (a PLY header comment), not the renderer.
     surfel_lowpass: bool = True
+    # 3DGS only: trained in "antialiased" mode (gsplat's antialiased,
+    # Mip-Splatting's 2D filter), which compensates opacity for the screen
+    # dilation. Like surfel_lowpass, the layout can't tell; it travels with
+    # the data.
+    antialiased: bool = False
+
+    @property
+    def primitive(self) -> str:
+        """"surfel" (2 log scales per splat) or "3dgs" (3)."""
+        return "3dgs" if self.raw_scaling.shape[1] == 3 else "surfel"
+
+    @property
+    def lowpass(self) -> bool:
+        """The kernel's `lowpass`: the surfel blob when the model was
+        trained with it; for 3DGS the footprint dilation, which every
+        standard 3DGS model is trained with."""
+        return self.surfel_lowpass if self.primitive == "surfel" else True
 
     @property
     def get_xyz(self) -> torch.Tensor:
@@ -171,6 +190,8 @@ def concat_gaussian_models(models: list[GaussianModel]) -> GaussianModel:
             )
         if m.surfel_lowpass != models[0].surfel_lowpass:
             raise ValueError("concat_gaussian_models: surfel_lowpass mismatch across inputs")
+        if m.primitive != models[0].primitive or m.antialiased != models[0].antialiased:
+            raise ValueError("concat_gaussian_models: primitive/antialiased mismatch across inputs")
     return GaussianModel(
         xyz=torch.cat([m.xyz for m in models], dim=0),
         raw_opacity=torch.cat([m.raw_opacity for m in models], dim=0),
@@ -180,4 +201,5 @@ def concat_gaussian_models(models: list[GaussianModel]) -> GaussianModel:
         features_rest=torch.cat([m.features_rest for m in models], dim=0),
         active_sh_degree=degree,
         surfel_lowpass=models[0].surfel_lowpass,
+        antialiased=models[0].antialiased,
     )

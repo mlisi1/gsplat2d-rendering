@@ -118,10 +118,10 @@ def test_empty_and_all_culled():
     assert out.alpha.abs().max().item() == 0.0
 
 
-def test_rejects_three_scales():
+def test_rejects_four_scales():
     scene = random_scene(10)
     dev = [t.cuda() for t in scene]
-    dev[2] = torch.zeros(10, 3, device="cuda")
+    dev[2] = torch.zeros(10, 4, device="cuda")
     with pytest.raises(ValueError):
         rasterize(*dev, 1, w2c=W2C, campos=campos_of(W2C), **CAM)
 

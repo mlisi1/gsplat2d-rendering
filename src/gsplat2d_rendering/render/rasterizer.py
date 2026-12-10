@@ -205,7 +205,7 @@ class SplatRenderer:
         if self._has_octree:
             leaf_vis = visible_leaves(self._cull_aabbs_gpu, self._opaque_aabbs_gpu,
                                       self._centre_aabbs_gpu, camera,
-                                      lowpass=model.surfel_lowpass, render_mode=render_mode,
+                                      lowpass=model.lowpass, render_mode=render_mode,
                                       point_size=point_size, lowpass_scale=lowpass_scale)
         lap("cull")
 
@@ -230,10 +230,11 @@ class SplatRenderer:
             cx=proj_camera.cx, cy=proj_camera.cy,
             width=int(proj_camera.width), height=int(proj_camera.height),
             campos=proj_camera.campos, near_z=proj_camera.znear,
-            lowpass=model.surfel_lowpass, aux=aux,
+            lowpass=model.lowpass, aux=aux,
             rgb8=want_rgb8, background=self._background, max_sigma=self.max_sigma,
             near_crossing=self.near_crossing, index=index, row_ranges=row_ranges,
             fast_sort=self.fast_sort, lowpass_scale=lowpass_scale,
+            antialiased=model.antialiased,
         )
         if count is not None:
             # rasterize already synchronized past the copy, so this is free.
@@ -247,7 +248,8 @@ class SplatRenderer:
             rgb=out.rgb, depth=depth,
             num_rendered=self.last_visible_count,
             alpha=extras.alpha if extras else None,
-            normal=extras.normal if extras else None,
+            # 3D Gaussians have no surface normal (the kernel writes zeros).
+            normal=extras.normal if extras and model.primitive == "surfel" else None,
             middepth=extras.middepth if extras else None,
             rgb8=out.rgb8, num_pairs=out.num_pairs,
         )

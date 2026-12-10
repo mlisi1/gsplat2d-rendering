@@ -15,6 +15,11 @@ namespace surfel_raster {
 
 enum class DType : int { F32 = 0, F16 = 1 };
 
+// Surfel: 2D Gaussian discs (2DGS), 2 log scales per row, ray-disc
+// intersection. Gaussian3D: 3D Gaussians (3DGS), 3 log scales per row,
+// EWA splatting (projected covariance).
+enum class Primitive : int { Surfel = 0, Gaussian3D = 1 };
+
 // Attributes are [rows, ...] arrays. Without `index` the n = rows splats are
 // rendered in order; with it, splat i is row index[i] (a culled subset of
 // a larger model, read in place instead of gathered into a copy first).
@@ -32,7 +37,8 @@ struct SurfelInputs {
   const void* means = nullptr;           // [rows,3] world
   DType means_dtype = DType::F32;        // float16 positions are read as stored
   const void* quats = nullptr;           // [rows,4] (w,x,y,z), unnormalized
-  const void* log_scales = nullptr;      // [rows,2]
+  Primitive primitive = Primitive::Surfel;
+  const void* log_scales = nullptr;      // [rows,2] surfels, [rows,3] 3D Gaussians
   const void* opacity_logits = nullptr;  // [rows]
   const void* features_dc = nullptr;     // [rows,3]: SH DC, or final RGB when sh_degree < 0
   const void* features_rest = nullptr;   // [rows,rest_stride,3]; may be null when sh_degree <= 0
@@ -50,11 +56,23 @@ struct SurfelCamera {
 };
 
 struct SurfelOptions {
-  bool lowpass = false;      // 2DGS screen-space low-pass
-  // The low-pass blob's radius in pixels times this. A model's blob has its
-  // trained size in the pixels it was trained at, so a frame rendered at k
-  // times that resolution (supersampling) passes k.
+  // Surfels: the 2DGS screen-space low-pass blob. 3D Gaussians: the 0.3 px^2
+  // dilation of every footprint covariance (standard 3DGS models need it).
+  bool lowpass = false;
+  // The low-pass blob's radius (3DGS: the dilation's standard deviation) in
+  // pixels times this. It has its trained size in the pixels the model was
+  // trained at, so a frame rendered at k times that resolution
+  // (supersampling) passes k.
   float lowpass_scale = 1.f;
+  // 3D Gaussians only: scale opacity by sqrt(det S / det(S + dilation)), as
+  // models trained in "antialiased" (Mip-Splatting style) mode expect.
+  bool antialiased = false;
+  // 3D Gaussians only: > 0 evaluates the projection's Jacobian with x/z,
+  // y/z clamped to this times the image's extent from the principal axis.
+  // Unclamped, the affine approximation blows large off-axis Gaussians up
+  // across the image: 11-12 dB against a trainer's own renders of its
+  // models, against 51 dB at 1.3 (best worst view of 1.2/1.3/1.4).
+  float jacobian_clamp = 1.3f;
   bool aux = false;          // normal + median depth outputs
   // Draw the in-front part of discs whose cutoff footprint crosses the near
   // plane. Off (the default) culls them: they need a whole-image footprint,
@@ -78,7 +96,7 @@ struct SurfelOutputs {        // caller-allocated device buffers
   float* rgb = nullptr;           // [3,H,W] planar, background composited
   float* depth = nullptr;         // [H,W] expected z, 0 where alpha == 0
   float* alpha = nullptr;         // [H,W]
-  float* normal = nullptr;        // [3,H,W] camera space; required iff aux
+  float* normal = nullptr;        // [3,H,W] camera space (0 for 3DGS); required iff aux
   float* median_depth = nullptr;  // [H,W]; required iff aux
   uint8_t* rgb8 = nullptr;        // optional [H,W,3] interleaved
 };

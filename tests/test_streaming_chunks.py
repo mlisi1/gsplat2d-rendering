@@ -26,10 +26,11 @@ _c, _s = np.cos(0.4), np.sin(0.4)
 TURNED = gs2d.Camera.from_w2c(np.array([[_c, 0, -_s], [0, 1, 0], [_s, 0, _c]]), np.zeros(3), K)
 
 
-def _scene(lowpass: bool) -> gs2d.GaussianModel:
+def _scene(lowpass: bool, scales: int = 2) -> gs2d.GaussianModel:
     """Clusters that need culling: tiny far splats centred just right of
     the image (only their low-pass blob reaches in), large splats centred
-    just left of it, splats in view, and splats behind the camera."""
+    just left of it, splats in view, and splats behind the camera.
+    `scales=3`: the same as 3D Gaussians."""
     g = torch.Generator().manual_seed(1)
     n = 1500
     rand = lambda *shape: torch.rand(*shape, generator=g)
@@ -42,8 +43,8 @@ def _scene(lowpass: bool) -> gs2d.GaussianModel:
     inside = rand(n, 3) * torch.tensor([6.0, 4.0, 2.0]) + torch.tensor([-3.0, -2.0, 15.0])
     behind = inside * torch.tensor([1.0, 1.0, -1.0])
     xyz = torch.cat([edge, big, inside, behind])
-    log_scales = torch.cat([torch.full((n, 2), -9.0), torch.full((n, 2), -0.5),
-                            -4 + 2 * rand(2 * n, 2)])
+    log_scales = torch.cat([torch.full((n, scales), -9.0), torch.full((n, scales), -0.5),
+                            -4 + 2 * rand(2 * n, scales)])
     m = len(xyz)
     return gs2d.GaussianModel(
         xyz=xyz, raw_opacity=torch.full((m, 1), 3.0), raw_scaling=log_scales,
@@ -77,9 +78,9 @@ def _assert_same(a, b):
     assert torch.equal(a.depth, b.depth), (a.depth - b.depth).abs().max().item()
 
 
-@pytest.mark.parametrize("lowpass", [True, False])
-def test_streamed_render_matches_the_whole_model(tmp_path, lowpass):
-    model = _scene(lowpass)
+@pytest.mark.parametrize("lowpass,scales", [(True, 2), (False, 2), (True, 3)])
+def test_streamed_render_matches_the_whole_model(tmp_path, lowpass, scales):
+    model = _scene(lowpass, scales)
     path, manifest = _chunked(model, tmp_path)
     assert manifest.reach_aabbs is not None
     whole = model.to("cuda")

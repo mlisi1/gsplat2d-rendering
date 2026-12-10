@@ -6,19 +6,13 @@
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
 
+#include "gaussian3d.cuh"
 #include "preprocess.cuh"
 
 namespace cg = cooperative_groups;
 
 namespace surfel_raster {
 namespace {
-
-// Analytic bounds are padded so float rounding, here and in the per-pixel
-// test, can never put a contributing pixel outside the tiles it was binned
-// to. The relative term covers the float footprint math below: the half
-// width of a thin ellipse is a square root of a small difference, so its
-// error scales with sqrt(eps) times the ellipse's larger axis.
-__device__ __forceinline__ float footprint_pad(float extent) { return 0.01f + 1e-3f * extent; }
 
 // Below this gap/z ratio the disc nearly reaches the camera plane, Q below
 // loses most of its digits in float, and the footprint is redone in double.
@@ -79,7 +73,7 @@ __device__ __forceinline__ int range_of(const long long* offsets, int num_ranges
   return lo;
 }
 
-template <typename T>
+template <typename T, bool GS3D>
 __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_starts, SurfelCamera cam,
                                   SurfelOptions opt, int tiles_x, int tiles_y, SplatRecords out) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -116,61 +110,68 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
   // The world position, not p: p.z = +inf passes the near test, and a zero
   // row of w2c can turn an infinite coordinate into a finite p.x/p.y.
   if (!(qn2 > 1e-30f) || !isfinite(qn2) || !isfinite(mu.x) || !isfinite(mu.y) || !isfinite(mu.z)) return;
-  Vec3 r0, r1;
-  quat_columns(qw, qx, qy, qz, r0, r1);
-  Vec3 tu = v3(W[0] * r0.x + W[1] * r0.y + W[2] * r0.z, W[4] * r0.x + W[5] * r0.y + W[6] * r0.z,
-               W[8] * r0.x + W[9] * r0.y + W[10] * r0.z);
-  Vec3 tv = v3(W[0] * r1.x + W[1] * r1.y + W[2] * r1.z, W[4] * r1.x + W[5] * r1.y + W[6] * r1.z,
-               W[8] * r1.x + W[9] * r1.y + W[10] * r1.z);
-  Vec3 n = cross(tu, tv);
-  const T* ls = static_cast<const T*>(in.log_scales);
-  float su = expf(ld(ls, 2 * src)), sv = expf(ld(ls, 2 * src + 1));
-  if (!(su > 0.f) || !(sv > 0.f) || !isfinite(su) || !isfinite(sv)) return;
-
-  float c = dot(p, n);
-  if (c > 0.f) {  // make the normal face the camera
-    n = scale(n, -1.f);
-    c = -c;
-  }
-  Vec3 au = scale(tu, 1.f / su), av = scale(tv, 1.f / sv);
-
-  // Footprint. The fragment weight o*exp(-rho/2) drops below alpha_min
-  // exactly outside rho = r2.
-  float r2 = 2.f * logf(o / opt.alpha_min);
-  if (opt.max_sigma > 0.f) r2 = fminf(r2, opt.max_sigma * opt.max_sigma);
-  float r = sqrtf(r2);
-  float cx_px = cam.fx * p.x / p.z + cam.cx, cy_px = cam.fy * p.y / p.z + cam.cy;
-
   int W_px = cam.width, H_px = cam.height;
+  float cx_px = cam.fx * p.x / p.z + cam.cx, cy_px = cam.fy * p.y / p.z + cam.cy;
   float x_lo = 0.f, x_hi = W_px - 1, y_lo = 0.f, y_hi = H_px - 1;  // pixel-index bounds
-  bool have_conic = false;
-  Vec3 h1 = scale(tu, su), h2 = scale(tv, sv);
-  float ez = sqrtf(h1.z * h1.z + h2.z * h2.z);
-  float gap = p.z - r * ez;  // camera z of the cutoff disc's nearest point
-  bool in_front = gap > cam.near_z;
-  if (!in_front && !opt.near_crossing) return;
-  Ellipse e{};
-  if (in_front) {
-    e = gap > kFloatGap * p.z ? image_ellipse<float>(p, h1, h2, r2, cam)
-                              : image_ellipse<double>(p, h1, h2, r2, cam);
-    if (e.valid) {
-      x_lo = e.xc - e.hx - 0.5f - e.pad;
-      x_hi = e.xc + e.hx - 0.5f + e.pad;
-      y_lo = e.yc - e.hy - 0.5f - e.pad;
-      y_hi = e.yc + e.hy - 0.5f + e.pad;
-      have_conic = true;
+  float4 r0v, r1v, r2v = make_float4(0.f, 0.f, 0.f, 0.f);
+  const T* ls = static_cast<const T*>(in.log_scales);
+  if (GS3D) {
+    if (!gaussian_footprint(ls, src, qw, qx, qy, qz, p, cam, opt, cx_px, cy_px, o, x_lo, x_hi,
+                            y_lo, y_hi, r0v, r1v))
+      return;
+  } else {
+    Vec3 r0, r1;
+    quat_columns(qw, qx, qy, qz, r0, r1);
+    Vec3 tu = rotate(W, r0), tv = rotate(W, r1);
+    Vec3 n = cross(tu, tv);
+    float su = expf(ld(ls, 2 * src)), sv = expf(ld(ls, 2 * src + 1));
+    if (!(su > 0.f) || !(sv > 0.f) || !isfinite(su) || !isfinite(sv)) return;
+
+    float c = dot(p, n);
+    if (c > 0.f) {  // make the normal face the camera
+      n = scale(n, -1.f);
+      c = -c;
     }
-  }
-  if (opt.lowpass) {
-    // Screen-space blob 2*|d|^2 / s^2 <= r2, a circle of radius s*r/sqrt(2).
-    float rb = r * 0.70710678f * opt.lowpass_scale;
-    float rl = rb + footprint_pad(r * opt.lowpass_scale);
-    if (have_conic) {
-      x_lo = fminf(x_lo, cx_px - rl - 0.5f);
-      x_hi = fmaxf(x_hi, cx_px + rl - 0.5f);
-      y_lo = fminf(y_lo, cy_px - rl - 0.5f);
-      y_hi = fmaxf(y_hi, cy_px + rl - 0.5f);
+    Vec3 au = scale(tu, 1.f / su), av = scale(tv, 1.f / sv);
+
+    // Footprint. The fragment weight o*exp(-rho/2) drops below alpha_min
+    // exactly outside rho = r2.
+    float r2 = 2.f * logf(o / opt.alpha_min);
+    if (opt.max_sigma > 0.f) r2 = fminf(r2, opt.max_sigma * opt.max_sigma);
+    float r = sqrtf(r2);
+
+    bool have_conic = false;
+    Vec3 h1 = scale(tu, su), h2 = scale(tv, sv);
+    float ez = sqrtf(h1.z * h1.z + h2.z * h2.z);
+    float gap = p.z - r * ez;  // camera z of the cutoff disc's nearest point
+    bool in_front = gap > cam.near_z;
+    if (!in_front && !opt.near_crossing) return;
+    Ellipse e{};
+    if (in_front) {
+      e = gap > kFloatGap * p.z ? image_ellipse<float>(p, h1, h2, r2, cam)
+                                : image_ellipse<double>(p, h1, h2, r2, cam);
+      if (e.valid) {
+        x_lo = e.xc - e.hx - 0.5f - e.pad;
+        x_hi = e.xc + e.hx - 0.5f + e.pad;
+        y_lo = e.yc - e.hy - 0.5f - e.pad;
+        y_hi = e.yc + e.hy - 0.5f + e.pad;
+        have_conic = true;
+      }
     }
+    if (opt.lowpass) {
+      // Screen-space blob 2*|d|^2 / s^2 <= r2, a circle of radius s*r/sqrt(2).
+      float rb = r * 0.70710678f * opt.lowpass_scale;
+      float rl = rb + footprint_pad(r * opt.lowpass_scale);
+      if (have_conic) {
+        x_lo = fminf(x_lo, cx_px - rl - 0.5f);
+        x_hi = fmaxf(x_hi, cx_px + rl - 0.5f);
+        y_lo = fminf(y_lo, cy_px - rl - 0.5f);
+        y_hi = fmaxf(y_hi, cy_px + rl - 0.5f);
+      }
+    }
+    r0v = make_float4(au.x, au.y, au.z, dot(p, au));
+    r1v = make_float4(av.x, av.y, av.z, dot(p, av));
+    r2v = make_float4(n.x, n.y, n.z, c);
   }
   // Clamp in float before converting: a huge footprint must not overflow int.
   int ix0 = (int)fmaxf(ceilf(x_lo), 0.f), ix1 = (int)fminf(floorf(x_hi), (float)(W_px - 1));
@@ -197,11 +198,11 @@ __global__ void preprocess_kernel(SurfelInputs in, const long long* compact_star
     rgb = v3(fmaxf(rgb.x + 0.5f, 0.f), fmaxf(rgb.y + 0.5f, 0.f), fmaxf(rgb.z + 0.5f, 0.f));
   }
 
-  out.rec[4 * i + 0] = make_float4(au.x, au.y, au.z, dot(p, au));
-  out.rec[4 * i + 1] = make_float4(av.x, av.y, av.z, dot(p, av));
-  out.rec[4 * i + 2] = make_float4(n.x, n.y, n.z, c);
+  out.rec[4 * i + 0] = r0v;
+  out.rec[4 * i + 1] = r1v;
+  out.rec[4 * i + 2] = r2v;
   out.rec[4 * i + 3] = make_float4(rgb.x, rgb.y, rgb.z, logf(o));
-  if (opt.lowpass) out.blob[i] = make_float4(cx_px, cy_px, p.z, 0.f);
+  if (opt.lowpass && !GS3D) out.blob[i] = make_float4(cx_px, cy_px, p.z, 0.f);
   uint32_t zbits = __float_as_uint(p.z);
   out.zkey[i] = zbits;
   if (opt.fast_sort) {
@@ -239,10 +240,14 @@ cudaError_t launch_preprocess(const SurfelInputs& in, const long long* compact_s
                               int tiles_y, const SplatRecords& out, cudaStream_t stream) {
   if (in.n == 0) return cudaSuccess;
   int blocks = (in.n + 255) / 256;
-  if (in.attr_dtype == DType::F16)
-    preprocess_kernel<__half><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
-  else
-    preprocess_kernel<float><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
+  bool gs3d = in.primitive == Primitive::Gaussian3D;
+  if (in.attr_dtype == DType::F16) {
+    if (gs3d) preprocess_kernel<__half, true><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
+    else preprocess_kernel<__half, false><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
+  } else {
+    if (gs3d) preprocess_kernel<float, true><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
+    else preprocess_kernel<float, false><<<blocks, 256, 0, stream>>>(in, compact_starts, cam, opt, tiles_x, tiles_y, out);
+  }
   return cudaGetLastError();
 }
 

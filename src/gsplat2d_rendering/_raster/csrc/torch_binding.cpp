@@ -45,7 +45,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
                                      std::vector<double> intr, int64_t width, int64_t height,
                                      double near_z, std::vector<double> campos, bool lowpass,
                                      bool aux, bool near_crossing,
-                                     bool want_rgb8, bool fast_sort,
+                                     bool want_rgb8, bool fast_sort, bool antialiased,
                                      std::vector<double> thresholds,
                                      std::vector<double> background,
                                      c10::optional<torch::Tensor> index,
@@ -58,16 +58,15 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   TORCH_CHECK(means.dim() == 2 && means.size(1) == 3 &&
                   (means.scalar_type() == torch::kFloat32 || means.scalar_type() == torch::kFloat16),
               "means must be float32 or float16 [N,3]");
-  TORCH_CHECK(log_scales.dim() == 2 && log_scales.size(1) == 2,
-              "log_scales must be [N,2] (the surfel rasterizer takes exactly 2 per splat), got ",
-              log_scales.sizes());
+  TORCH_CHECK(log_scales.dim() == 2 && (log_scales.size(1) == 2 || log_scales.size(1) == 3),
+              "log_scales must be [N,2] (surfels) or [N,3] (3D Gaussians), got ", log_scales.sizes());
   TORCH_CHECK(quats.dim() == 2 && quats.size(1) == 4, "quats must be [N,4]");
   TORCH_CHECK(opacity_logits.numel() == n, "opacity_logits must have N elements");
   TORCH_CHECK(features_dc.numel() == 3 * n, "features_dc must have N*3 elements");
   TORCH_CHECK(features_rest.dim() == 3 && features_rest.size(0) == n && features_rest.size(2) == 3,
               "features_rest must be [N,K,3]");
   TORCH_CHECK(w2c.size() == 12 && intr.size() == 4 && campos.size() == 3 &&
-                  thresholds.size() == 5 && background.size() == 3,
+                  thresholds.size() == 6 && background.size() == 3,
               "bad camera/option vector sizes");
   for (auto* t : {&means, &quats, &log_scales, &opacity_logits, &features_dc, &features_rest})
     check(*t, "input", dev);
@@ -103,6 +102,7 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   in.means_dtype = means.scalar_type() == torch::kFloat16 ? sr::DType::F16 : sr::DType::F32;
   in.quats = quats.data_ptr();
   in.log_scales = log_scales.data_ptr();
+  in.primitive = log_scales.size(1) == 3 ? sr::Primitive::Gaussian3D : sr::Primitive::Surfel;
   in.opacity_logits = opacity_logits.data_ptr();
   in.features_dc = features_dc.data_ptr();
   in.features_rest = features_rest.numel() ? features_rest.data_ptr() : nullptr;
@@ -128,6 +128,8 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
   opt.t_min = (float)thresholds[2];
   opt.max_sigma = (float)thresholds[3];
   opt.lowpass_scale = (float)thresholds[4];
+  opt.jacobian_clamp = (float)thresholds[5];
+  opt.antialiased = antialiased;
   for (int i = 0; i < 3; ++i) opt.background[i] = (float)background[i];
 
   auto f32 = torch::TensorOptions().dtype(torch::kFloat32).device(dev);
@@ -163,5 +165,5 @@ std::vector<torch::Tensor> rasterize(torch::Tensor means, torch::Tensor quats,
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-  m.def("rasterize", &rasterize, "Render-only surfel rasterizer");
+  m.def("rasterize", &rasterize, "Render-only surfel / 3D Gaussian rasterizer");
 }

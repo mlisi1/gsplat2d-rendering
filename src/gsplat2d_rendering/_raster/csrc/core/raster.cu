@@ -9,12 +9,12 @@
 namespace surfel_raster {
 namespace {
 
-template <bool AUX, bool LOWPASS>
+template <bool AUX, bool LOWPASS, bool GS3D>
 __global__ void __launch_bounds__(kBlock)
     raster_kernel(SplatRecords rec, const uint32_t* vals, const uint2* ranges, SurfelCamera cam,
                   SurfelOptions opt, SurfelOutputs out, int tiles_x) {
   __shared__ float4 s_rec[4 * kBlock];
-  __shared__ float4 s_blob[LOWPASS ? kBlock : 1];
+  __shared__ float4 s_blob[LOWPASS && !GS3D ? kBlock : 1];
   __shared__ uint8_t s_warps[kBlock];  // bit w: the splat's box touches warp w's patch
 
   int tid = threadIdx.y * kTile + threadIdx.x;
@@ -40,8 +40,14 @@ __global__ void __launch_bounds__(kBlock)
     int k = base + tid;
     if (k < todo) {
       uint32_t s = vals[range.x + k];
-      for (int r = 0; r < 4; ++r) s_rec[4 * tid + r] = rec.rec[4 * s + r];
-      if (LOWPASS) s_blob[tid] = rec.blob[s];
+      if (GS3D) {  // no plane record
+        s_rec[4 * tid] = rec.rec[4 * s];
+        s_rec[4 * tid + 1] = rec.rec[4 * s + 1];
+        s_rec[4 * tid + 3] = rec.rec[4 * s + 3];
+      } else {
+        for (int r = 0; r < 4; ++r) s_rec[4 * tid + r] = rec.rec[4 * s + r];
+        if (LOWPASS) s_blob[tid] = rec.blob[s];
+      }
       int4 b = rec.box[s];
       unsigned bits = 0;
       for (int w = 0; w < kBlock / 32; ++w) {
@@ -55,9 +61,12 @@ __global__ void __launch_bounds__(kBlock)
     for (int j = 0; j < batch && !done; ++j) {
       if (!((s_warps[j] >> warp) & 1)) continue;
       float4 qu = s_rec[4 * j], qv = s_rec[4 * j + 1], qn = s_rec[4 * j + 2], qc = s_rec[4 * j + 3];
-      float den = d.x * qn.x + d.y * qn.y + d.z * qn.z;
       float rho = INFINITY, tau = 0.f;
-      if (fabsf(den) >= 1e-12f) {
+      if (GS3D) {  // qu = (centre_px, p.z, -), qv = conic (a, b, c, -)
+        float ex = fx_px - qu.x, ey = fy_px - qu.y;
+        rho = qv.x * ex * ex + 2.f * qv.y * ex * ey + qv.z * ey * ey;
+        tau = qu.z;
+      } else if (float den = d.x * qn.x + d.y * qn.y + d.z * qn.z; fabsf(den) >= 1e-12f) {
         tau = qn.w / den;
         if (tau > cam.near_z) {
           float u = tau * (d.x * qu.x + d.y * qu.y + d.z * qu.z) - qu.w;
@@ -65,7 +74,7 @@ __global__ void __launch_bounds__(kBlock)
           rho = u * u + v * v;
         }
       }
-      if (LOWPASS) {
+      if (LOWPASS && !GS3D) {
         float4 b = s_blob[j];
         float ex = fx_px - b.x, ey = fy_px - b.y;
         float rho_px = blob_k * (ex * ex + ey * ey);
@@ -91,9 +100,11 @@ __global__ void __launch_bounds__(kBlock)
       cb += w * qc.z;
       dz += w * tau;
       if (AUX) {
-        nx += w * qn.x;
-        ny += w * qn.y;
-        nz += w * qn.z;
+        if (!GS3D) {
+          nx += w * qn.x;
+          ny += w * qn.y;
+          nz += w * qn.z;
+        }
         if (T > 0.5f) zmed = tau;
       }
       T = t_next;
@@ -125,11 +136,11 @@ __global__ void __launch_bounds__(kBlock)
   }
 }
 
-template <bool AUX, bool LOWPASS>
+template <bool AUX, bool LOWPASS, bool GS3D>
 void launch(const SplatRecords& rec, const uint32_t* vals, const uint2* ranges,
             const SurfelCamera& cam, const SurfelOptions& opt, const SurfelOutputs& out,
             int tiles_x, int tiles_y, cudaStream_t stream) {
-  raster_kernel<AUX, LOWPASS><<<dim3(tiles_x, tiles_y), dim3(kTile, kTile), 0, stream>>>(
+  raster_kernel<AUX, LOWPASS, GS3D><<<dim3(tiles_x, tiles_y), dim3(kTile, kTile), 0, stream>>>(
       rec, vals, ranges, cam, opt, out, tiles_x);
 }
 
@@ -137,13 +148,18 @@ void launch(const SplatRecords& rec, const uint32_t* vals, const uint2* ranges,
 
 cudaError_t launch_raster(const SplatRecords& rec, const uint32_t* vals, const uint2* ranges,
                           const SurfelCamera& cam, const SurfelOptions& opt,
-                          const SurfelOutputs& out, int tiles_x, int tiles_y, cudaStream_t stream) {
-  if (opt.aux) {
-    if (opt.lowpass) launch<true, true>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
-    else launch<true, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+                          const SurfelOutputs& out, int tiles_x, int tiles_y, bool gs3d,
+                          cudaStream_t stream) {
+  // 3D Gaussians apply their dilation in preprocess: no LOWPASS variant.
+  if (gs3d) {
+    if (opt.aux) launch<true, false, true>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+    else launch<false, false, true>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+  } else if (opt.aux) {
+    if (opt.lowpass) launch<true, true, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+    else launch<true, false, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
   } else {
-    if (opt.lowpass) launch<false, true>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
-    else launch<false, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+    if (opt.lowpass) launch<false, true, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
+    else launch<false, false, false>(rec, vals, ranges, cam, opt, out, tiles_x, tiles_y, stream);
   }
   return cudaGetLastError();
 }

@@ -1,9 +1,10 @@
 # gsplat2d-rendering
 
-General-purpose rendering for trained **2D Gaussian Splatting** (surfel) models:
-load a PLY, render it from any camera pose, and keep it fast at splat counts
-that would otherwise choke a laptop GPU — via octree frustum culling,
-chunk streaming, and in-memory fp16/SH compression.
+General-purpose rendering for trained **2D Gaussian Splatting** (surfel) and
+**3D Gaussian Splatting** (3DGS) models: load a PLY, render it from any
+camera pose, and keep it fast at splat counts that would otherwise choke a
+laptop GPU — via octree frustum culling, chunk streaming, and in-memory
+fp16/SH compression.
 
 This library owns the "pose in, image out" rendering core shared across
 several unrelated projects (viewers, robot sensor simulators, offline
@@ -82,6 +83,29 @@ opinion on it.
 `Intrinsics(width, height, fx, fy, cx=None, cy=None)` takes a principal
 point. It defaults to the image centre, with pixel `(i, j)` centred at
 `(i + 0.5, j + 0.5)`.
+
+## 3DGS models
+
+`load_gaussian_model` reads standard 3DGS PLYs (the Inria layout that
+Inria, gsplat, nerfstudio and most exporters write) and renders them as 3D
+Gaussians with EWA splatting; every option, culling, streaming,
+compression and supersampling works the same. The primitive comes from
+the file: 2 scales per splat are surfels, 3 are 3D Gaussians unless the
+third is collapsed (a surfel trainer keeping 3DGS's layout). Pass
+`primitive="surfel"|"3dgs"` to override; `model.primitive` says which.
+
+- **`antialiased`** (`load_gaussian_model(antialiased=True)`): for models
+  trained with opacity compensation for the screen-space dilation (gsplat's
+  `antialiased` mode, Mip-Splatting's 2D filter). Standard 3DGS models are
+  not; rendering with the wrong setting costs 14-27 dB. The layout can't
+  tell, so pass it when you know (`write_gaussian_model` records it).
+- **Depth** is each Gaussian's centre depth, alpha-weighted; there is no
+  surface, so `normal` is `None` (median depth and alpha work as usual).
+
+Measured on spirula's 3DGS models (1M Gaussians) against the trainer's own
+renders of its eval views: 51.1 dB on bonsai (37 views) and garden (24),
+about what 8-bit rounding alone gives; 3.7 / 2.5 ms per frame at
+1559×1039 / ~1250×830 (bonsai's surfel model of the same scene: 4.9 ms).
 
 ## Rendering options
 
@@ -276,14 +300,15 @@ src/gsplat2d_rendering/
 ├── math_utils/
 │   └── rotations.py       Quaternion <-> rotation-matrix helpers
 ├── io/
-│   ├── ply.py             load_gaussian_model, detect_sh_degree
+│   ├── ply.py             load_gaussian_model, write_gaussian_model, detect_sh_degree
+│   ├── layout.py          Primitive (surfel/3DGS) and per-model header flags
 │   ├── chunked_ply.py     ChunkedPlyReader: cheap repeated row-range reads of one PLY
 │   └── paths.py           resolve_ply_path (direct .ply or training-output dir)
 ├── culling/
 │   ├── octree.py          Octree: build / save / load
 │   ├── frustum.py         GPU-native frustum + screen-size visibility tests
 │   └── cache.py           On-disk octree index cache wrapper
-├── _raster/                The surfel rasterizer: CUDA core (no torch) + torch binding
+├── _raster/                The surfel / 3D Gaussian rasterizer: CUDA core (no torch) + torch binding
 │                           (math and provenance: docs/rasterizer.md)
 ├── render/
 │   ├── rasterizer.py       SplatRenderer: culling/filters around the rasterizer

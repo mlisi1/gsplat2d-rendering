@@ -1,4 +1,4 @@
-# The surfel rasterizer (`gsplat2d_rendering._raster`)
+# The rasterizer (`gsplat2d_rendering._raster`): surfels and 3D Gaussians
 
 ## Provenance
 
@@ -8,11 +8,18 @@ Written for this project from public descriptions only:
   ray–splat intersection, the depth and normal definitions, the
   screen-space low-pass
 - the 3DGS paper (Kerbl et al., 2023): tile binning, depth sorting,
-  front-to-back compositing
+  front-to-back compositing, and the 3D Gaussian model (projected
+  covariance J W Σ Wᵀ Jᵀ)
+- EWA splatting (Zwicker et al., 2001): projecting a 3D Gaussian through
+  the local affine approximation of the perspective map
+- Mip-Splatting (Yu et al., 2024): 3DGS's 0.3 px² screen dilation and the
+  2D Mip filter's opacity compensation (our `antialiased`)
 - the CUB documentation (radix sort, scan)
 
 No code was taken or translated from `diff-surfel-rasterization`,
-`gaussian-splatting`, or any GPL implementation. The real-SH constants
+`diff-gaussian-rasterization`, `gaussian-splatting`, or any GPL
+implementation. The 3DGS Jacobian clamp (below) was chosen by measuring
+against a trainer's renders, not taken from code. The real-SH constants
 come from PlenOctree (BSD-2-Clause; see `NOTICE`) by way of `sh.py`.
 The library is Apache-2.0.
 
@@ -191,6 +198,51 @@ splats × 180 B). That is ~320 GB/s, the same as a device-to-device copy
 on this GPU (315 GB/s): the L1 already merges the strided loads, and
 there is nothing left to recover.
 
+## 3D Gaussians
+
+`log_scales` with 3 columns (`SurfelInputs.primitive = Gaussian3D`) renders
+3D Gaussians. Binning, sorting, compositing, the per-warp skip and every
+option except `near_crossing` are shared; preprocess and raster take a
+`GS3D` template parameter, so the surfel path compiles unchanged.
+
+Per Gaussian, with camera point p and M = W R diag(s):
+
+- J (pixels) is the Jacobian of the perspective map at p, rows
+  (f/z)(e_x − t_x e_z) and (f/z)(e_y − t_y e_z), t = p_xy / p_z. With
+  `jacobian_clamp` c > 0 (default 1.3), t is clamped to c times the image's
+  extent from the principal axis before J is formed.
+- Σ₂ = (J M)(J M)ᵀ + d I, d = 0.3 · lowpass_scale² px² when `lowpass`
+  (every standard 3DGS model; `GaussianModel.lowpass` is always true for
+  3DGS). det Σ₂ is computed as a sum of squared 2×2 minors of J M
+  (Cauchy–Binet) plus d(a + c) + d², which stays accurate for needles.
+- `antialiased`: o' = o · sqrt(det(Σ₂ − d I) / det Σ₂).
+- Pixel weight o' exp(−ρ/2), ρ = (x − c)ᵀ Σ₂⁻¹ (x − c), c the projected
+  centre; footprint ρ ≤ 2 ln(o'/α_min), whose axis-aligned half extents
+  are sqrt(r² Σ₂ₓₓ), sqrt(r² Σ₂ᵧᵧ). Depth is p_z (sort key and depth
+  output); normal is 0. Culled: p_z ≤ near_z, o' < α_min, singular Σ₂,
+  non-finite or degenerate rows.
+
+The records keep the surfel stride (4 float4): r0 = (centre, p_z),
+r1 = conic, r3 = (rgb, log o'); the raster stage loads only those three.
+
+**The Jacobian clamp is not optional.** Unclamped, a large Gaussian far
+off-axis gets an affine footprint that smears across the image: spirula's
+3DGS bonsai/garden scored 11.2 / 12.4 dB against spirula's own eval
+renders. Clamped (2026-12-10, mean / worst view):
+
+| clamp | bonsai | garden |
+|---|---|---|
+| 1.2 | 51.16 / 51.06 | 51.23 / 50.76 |
+| **1.3** | **51.14 / 51.12** | **51.13 / 51.12** |
+| 1.4 | 51.12 / 51.00 | 50.89 / 49.62 |
+| 2.0 | 50.71 / 48.06 | 47.65 / 40.26 |
+
+51 dB with worst ≈ mean is the 8-bit rounding difference (our rgb8
+truncates, the PNGs are rounded), so 1.3 matches exactly. The same models
+without the dilation, or with `antialiased`, score 37 / 24 dB: they are
+standard 3DGS models. Culled frames are bit-identical to brute force on
+both models (all views); 3.73 / 2.47 ms brute, fp16 49.5 / 42.0 dB.
+
 ## Binning and raster
 
 1. Preprocess writes 64-byte records `(a_u,b_u) (a_v,b_v) (n,c) (rgb,log o)`,
@@ -281,6 +333,10 @@ require the kernel to match it to `1e-4`:
   crossing it, edge-on and degenerate discs, discs off every image edge
   and on the last row and column, opacity just above and below
   `alpha_min`, an off-centre principal point, equal depths.
+- `tests/test_raster_3dgs.py`: the same for 3D Gaussians, plus the
+  antialiased compensation, the Jacobian clamp, needles, flat edge-on
+  Gaussians, huge off-axis ones; `tests/test_renderer_paths_3dgs.py`:
+  every renderer path on a 3DGS model, bit for bit against brute force.
 
 Run with `PYTHONPATH=src:tests python3 -m pytest tests`.
 

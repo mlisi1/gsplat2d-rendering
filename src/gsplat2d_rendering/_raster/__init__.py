@@ -42,7 +42,7 @@ def rasterize(
     alpha_min: float = 1.0 / 255.0, alpha_max: float = 0.99, t_min: float = 1e-4,
     max_sigma: float = 0.0, near_crossing: bool = False, index: torch.Tensor | None = None,
     row_ranges: tuple[torch.Tensor, torch.Tensor] | None = None, fast_sort: bool = False,
-    lowpass_scale: float = 1.0,
+    lowpass_scale: float = 1.0, antialiased: bool = False, jacobian_clamp: float = 1.3,
 ) -> RasterOutput:
     """`w2c`: [3, 4] world-to-camera (x_cam = R x_world + t, OpenCV axes),
     any array-like; `campos`: world camera centre (SH view directions).
@@ -63,15 +63,25 @@ def rasterize(
     within ~1e-5 relative depth may swap order (a handful of pixels).
     `lowpass_scale`: the low-pass blob's pixel radius times this; pass k
     when rendering at k times the resolution the model's blob is sized for
-    (supersampling), so it keeps its trained size."""
+    (supersampling), so it keeps its trained size.
+
+    `log_scales` [N, 3] renders 3D Gaussians (3DGS) instead of surfels:
+    EWA splatting, `lowpass` meaning the 0.3 px^2 footprint dilation every
+    standard 3DGS model is trained with. `antialiased`: also scale opacity
+    by the dilation's compensation, for models trained that way (gsplat's
+    antialiased mode, Mip-Splatting). `jacobian_clamp` > 0: evaluate the
+    projection's Jacobian with x/z, y/z clamped to that times the image's
+    extent; trained 3DGS models need it (unclamped, large off-axis
+    Gaussians smear across the image), 1.3 matched trainer renders best. 3DGS depth is each Gaussian's centre depth; normal is 0;
+    `near_crossing` does not apply."""
     if _C is None:
         raise ImportError(
             "gsplat2d_rendering._raster._C is not built; run "
             "`pip install --no-build-isolation -e .` in the gsplat2d-rendering checkout"
         ) from _IMPORT_ERROR
-    if log_scales.dim() != 2 or log_scales.shape[1] != 2:
+    if log_scales.dim() != 2 or log_scales.shape[1] not in (2, 3):
         raise ValueError(
-            f"log_scales must be [N, 2] (the surfel rasterizer takes exactly 2 per splat), "
+            f"log_scales must be [N, 2] (surfels) or [N, 3] (3D Gaussians), "
             f"got {tuple(log_scales.shape)}"
         )
     w2c_flat = [float(v) for v in torch.as_tensor(w2c, dtype=torch.float64).reshape(-1).tolist()]
@@ -90,8 +100,9 @@ def rasterize(
     rgb, depth, alpha, normal, median, out8, pairs = _C.rasterize(
         *ins, int(sh_degree), w2c_flat, [float(fx), float(fy), float(cx), float(cy)],
         int(width), int(height), float(near_z), campos_l, bool(lowpass), bool(aux),
-        bool(near_crossing), bool(rgb8), bool(fast_sort), [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma),
-         float(lowpass_scale)],
+        bool(near_crossing), bool(rgb8), bool(fast_sort), bool(antialiased),
+        [float(alpha_min), float(alpha_max), float(t_min), float(max_sigma),
+         float(lowpass_scale), float(jacobian_clamp)],
         [float(b) for b in background], index,
         *(row_ranges if row_ranges is not None else (None, None)),
     )

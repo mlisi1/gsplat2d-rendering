@@ -56,6 +56,8 @@ bool valid_args(const SurfelInputs& in, const SurfelCamera& cam, const SurfelOpt
   if (!(cam.fx > 0.f) || !(cam.fy > 0.f) || !(cam.near_z > 0.f)) return false;
   if (!(opt.alpha_min > 0.f) || !(opt.alpha_max <= 1.f)) return false;
   if (opt.lowpass && !(opt.lowpass_scale > 0.f && isfinite(opt.lowpass_scale))) return false;
+  if (in.primitive != Primitive::Surfel && in.primitive != Primitive::Gaussian3D) return false;
+  if (!(opt.jacobian_clamp >= 0.f)) return false;
   if (!out.rgb || !out.depth || !out.alpha) return false;
   if (opt.aux && (!out.normal || !out.median_depth)) return false;
   return true;
@@ -139,7 +141,7 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
 
   SplatRecords rec;
   rec.rec = scratch.get<float4>(4ull * n);
-  rec.blob = opt.lowpass ? scratch.get<float4>(n) : nullptr;
+  rec.blob = opt.lowpass && in.primitive == Primitive::Surfel ? scratch.get<float4>(n) : nullptr;
   rec.zkey = scratch.get<uint32_t>(n);
   rec.zrange = scratch.get<uint32_t>(2);
   rec.box = scratch.get<int4>(n);
@@ -185,7 +187,8 @@ long long surfel_render(const SurfelInputs& in, const SurfelCamera& cam,
     if (scratch.failed) return kErrOutOfMemory;
   }
 
-  SR_CUDA(launch_raster(rec, sorted_vals, ranges, cam, opt, out, tiles_x, tiles_y, stream));
+  SR_CUDA(launch_raster(rec, sorted_vals, ranges, cam, opt, out, tiles_x, tiles_y,
+                        in.primitive == Primitive::Gaussian3D, stream));
   return num_pairs;
 }
 

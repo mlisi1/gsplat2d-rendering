@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Loads a trained 2D Gaussian Splatting PLY into a GaussianModel.
+"""Loads a trained 2DGS (surfel) or 3DGS PLY into a GaussianModel.
 
 PLY layout is the 2D-GS training format's own contract (not specific to any
 downstream project): `f_rest_` properties are laid out `[N, 3*K]` with
@@ -10,8 +10,8 @@ Quaternions are stored `(w, x, y, z)`. `scale_` may have 2 or 3
 properties: the original 2D-GS code writes the 2 in-plane axes, while
 surfel trainers that keep 3D-GS storage (e.g. spirula) write a third,
 collapsed (~exp(-20)) axis so 3D-GS viewers draw flat discs. The loader
-drops that third axis -- the rasterizer takes exactly 2 per splat -- and
-refuses a third axis that isn't collapsed (a real 3D-GS model).
+drops that third axis; 3 scales with a third that isn't collapsed are a
+3D-GS model, rendered as 3D Gaussians (see io/layout.py).
 
 A source .ply may already have been through offline compression (e.g. a
 lower SH degree already baked in, or -- from some other tool -- int8-packed
@@ -31,8 +31,17 @@ import numpy as np
 import torch
 from plyfile import PlyData, PlyElement
 
-from gsplat2d_rendering._log import info, verbose, warning
+from gsplat2d_rendering._log import info, verbose
 from gsplat2d_rendering.compression import apply_compression, neutralize_nonfinite, prune_low_opacity
+from gsplat2d_rendering.io.layout import (
+    ANTIALIASED_COMMENT,
+    LOWPASS_COMMENT,
+    PRIMITIVE_COMMENT,
+    PRIMITIVES,
+    comment_value,
+    lowpass_from_comments,
+    scales_for,
+)
 from gsplat2d_rendering.model import GaussianModel
 
 
@@ -73,33 +82,6 @@ def _stack(el, names: list[str]) -> np.ndarray:
     return np.stack([np.asarray(el[name]) for name in names], axis=1).astype(np.float32)
 
 
-# A surfel PLY written by a 3DGS-layout trainer keeps a collapsed third log
-# scale (~-20); the surfel rasterizer takes exactly 2 per splat.
-_COLLAPSED_LOG_SCALE = -15.0
-_LOWPASS_COMMENT = "surfel_lowpass"
-
-
-def _surfel_scales_from_3(scaling: np.ndarray, source: str) -> np.ndarray:
-    if scaling.shape[0] == 0:
-        return np.ascontiguousarray(scaling[:, :2])
-    third = scaling[:, 2]
-    if np.median(third) < _COLLAPSED_LOG_SCALE and np.all(third <= scaling[:, :2].max(axis=1)):
-        return np.ascontiguousarray(scaling[:, :2])
-    raise ValueError(
-        f"{source} has 3 non-degenerate scales per splat: a 3DGS model, not a 2DGS one."
-    )
-
-
-def _lowpass_from_comments(comments, default: bool) -> bool:
-    """An explicit `comment surfel_lowpass 0|1` header line (written by
-    write_gaussian_model, or added by a trainer) overrides the default."""
-    for c in comments:
-        parts = c.split()
-        if len(parts) == 2 and parts[0] == _LOWPASS_COMMENT and parts[1] in ("0", "1"):
-            return parts[1] == "1"
-    return default
-
-
 def _gaussian_model_from_element(
     el,
     sh_degree: int,
@@ -111,6 +93,8 @@ def _gaussian_model_from_element(
     verbose_log: bool = False,
     comments=(),
     surfel_lowpass: bool | None = None,
+    primitive: str | None = None,
+    antialiased: bool | None = None,
 ) -> GaussianModel:
     """Shared by load_gaussian_model (whole-file read) and
     io.chunked_ply.load_gaussian_model_range/ChunkedPlyReader.read_range (a
@@ -140,16 +124,15 @@ def _gaussian_model_from_element(
         "features_rest": (_stack(el, f_rest_names) if f_rest_names
                           else np.zeros((len(xyz), 0), dtype=np.float32)),
     })
-    scaling = arrays["scaling"]
-    if scaling.shape[1] == 3:
-        scaling = _surfel_scales_from_3(scaling, source)
-    elif scaling.shape[1] != 2:
-        raise ValueError(f"{source}: expected 2 or 3 scale_ properties, got {scaling.shape[1]}")
-    arrays["scaling"] = scaling
+    if primitive is None:
+        primitive = comment_value(comments, PRIMITIVE_COMMENT, PRIMITIVES)
+    arrays["scaling"] = scales_for(arrays["scaling"], primitive, source)
     # On for both layouts: spirula's own eval renders of 3-scale models match
     # ~10 dB better with the low-pass than without (measured, docs/rasterizer.md).
     if surfel_lowpass is None:
-        surfel_lowpass = _lowpass_from_comments(comments, True)
+        surfel_lowpass = lowpass_from_comments(comments, True)
+    if antialiased is None:
+        antialiased = comment_value(comments, ANTIALIASED_COMMENT, ("0", "1")) == "1"
 
     degree = _detect_sh_degree_from_element(el, source=source) if sh_degree < 0 else sh_degree
     f_rest_flat = arrays["features_rest"]
@@ -185,10 +168,11 @@ def _gaussian_model_from_element(
         features_rest=to_device(arrays["features_rest"]),
         active_sh_degree=degree,
         surfel_lowpass=surfel_lowpass,
+        antialiased=bool(antialiased),
     )
     prune_note = f", pruned {n_pruned:,} at opacity<={opacity_threshold}" if n_pruned else ""
     log_fn = verbose if verbose_log else info
-    log_fn(__name__, f"Loaded {model.num_points:,} splats (SH degree {degree}, "
+    log_fn(__name__, f"Loaded {model.num_points:,} {model.primitive} splats (SH degree {degree}, "
            f"compression level {compression_level}{prune_note}) from {source}")
     return model
 
@@ -201,8 +185,16 @@ def load_gaussian_model(
     target_sh_degree: int = 1,
     opacity_threshold: float = 0.0,
     surfel_lowpass: bool | None = None,
+    primitive: str | None = None,
+    antialiased: bool | None = None,
 ) -> GaussianModel:
     """compression_level: 0 (none) - 3 (aggressive), see compression.py.
+    primitive: "surfel" (2DGS) or "3dgs"; None reads a `comment primitive`
+    header line, else goes by the scales (2, or a collapsed third: surfel;
+    3: 3DGS). antialiased (3DGS): trained with opacity compensation for the
+    screen dilation (gsplat's antialiased mode, Mip-Splatting); None reads
+    `comment antialiased 0|1`, else False. Like the low-pass, nothing in the
+    layout says which.
     surfel_lowpass: whether to render with the 2DGS screen-space low-pass;
     None reads a `comment surfel_lowpass 0|1` header line, else defaults to
     True. Nothing in a PLY's layout says how a model was trained (spirula
@@ -217,6 +209,7 @@ def load_gaussian_model(
     return _gaussian_model_from_element(
         ply.elements[0], sh_degree, device, compression_level, target_sh_degree, opacity_threshold,
         source=ply_path, comments=ply.comments, surfel_lowpass=surfel_lowpass,
+        primitive=primitive, antialiased=antialiased,
     )
 
 
@@ -260,7 +253,10 @@ def write_gaussian_model(path: str | Path, model: GaussianModel) -> None:
     for name, col in zip(names, cols):
         structured[name] = col
 
-    comments = [f"{_LOWPASS_COMMENT} {int(model.surfel_lowpass)}"]
+    comments = [f"{LOWPASS_COMMENT} {int(model.surfel_lowpass)}",
+                f"{PRIMITIVE_COMMENT} {model.primitive}"]
+    if model.primitive == "3dgs":
+        comments.append(f"{ANTIALIASED_COMMENT} {int(model.antialiased)}")
     PlyData([PlyElement.describe(structured, "vertex")], text=False,
             comments=comments).write(str(path))
     info(__name__, f"Wrote {n:,} splats to {path}")

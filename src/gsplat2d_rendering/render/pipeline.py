@@ -135,7 +135,7 @@ class Renderer:
         )
 
     def _reduce(self, out: RenderOutput, k: int) -> RenderOutput:
-        extras = out.normal is not None
+        extras = out.middepth is not None
         depth, idx = None, None
         if extras:
             depth, idx = ss.nearest_hit(out.depth, k, with_index=True)
@@ -144,7 +144,7 @@ class Renderer:
         reduced = RenderOutput(
             rgb=ss.downsample_mean(out.rgb, k), depth=depth, num_rendered=out.num_rendered,
             alpha=None if out.alpha is None else ss.downsample_mean(out.alpha, k),
-            normal=None if not extras else ss.take_sample(out.normal, idx),
+            normal=None if out.normal is None else ss.take_sample(out.normal, idx),
             middepth=None if out.middepth is None else ss.take_sample(out.middepth, idx),
             num_pairs=out.num_pairs)
         reduced.rgb8 = ss.to_rgb8(reduced.rgb)

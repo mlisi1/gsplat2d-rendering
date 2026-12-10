@@ -9,6 +9,13 @@
 
 namespace surfel_raster {
 
+// Analytic bounds are padded so float rounding, here and in the per-pixel
+// test, can never put a contributing pixel outside the tiles it was binned
+// to. The relative term covers the float footprint math below: the half
+// width of a thin ellipse is a square root of a small difference, so its
+// error scales with sqrt(eps) times the ellipse's larger axis.
+__device__ __forceinline__ float footprint_pad(float extent) { return 0.01f + 1e-3f * extent; }
+
 __device__ __forceinline__ int4 tile_rect(const int4& box) {
   return make_int4(box.x / kTile, box.y / kTile, box.z / kTile, box.w / kTile);
 }
@@ -44,6 +51,7 @@ cudaError_t launch_ranges(const K* keys, long long num_pairs, int depth_bits, ui
 
 cudaError_t launch_raster(const SplatRecords& rec, const uint32_t* vals, const uint2* ranges,
                           const SurfelCamera& cam, const SurfelOptions& opt,
-                          const SurfelOutputs& out, int tiles_x, int tiles_y, cudaStream_t stream);
+                          const SurfelOutputs& out, int tiles_x, int tiles_y, bool gs3d,
+                          cudaStream_t stream);
 
 }  // namespace surfel_raster
