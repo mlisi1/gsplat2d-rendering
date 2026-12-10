@@ -46,6 +46,9 @@ class RebuildScheduler(Generic[R]):
         self._on_oom = on_oom
 
         self._busy = False
+        # Bumped by reset(): a rebuild started before it is discarded.
+        self._generation = 0
+        self._lock = threading.Lock()
         self._pending: tuple[R, frozenset[int]] | None = None
         self._last_kick = 0.0
         self._oom_cooldown_until = 0.0
@@ -71,12 +74,15 @@ class RebuildScheduler(Generic[R]):
             return
         self._busy = True
         self._last_kick = now
-        threading.Thread(target=self._worker, args=(dict(snapshot),), daemon=True).start()
+        threading.Thread(target=self._worker, args=(dict(snapshot), self._generation),
+                         daemon=True).start()
 
-    def _worker(self, snapshot: dict[int, object]) -> None:
+    def _worker(self, snapshot: dict[int, object], generation: int) -> None:
         try:
             result = self._stitch_fn(snapshot)
-            self._pending = (result, frozenset(snapshot.keys()))
+            with self._lock:
+                if generation == self._generation:
+                    self._pending = (result, frozenset(snapshot.keys()))
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
             self._oom_cooldown_until = time.monotonic() + self.oom_cooldown_s
@@ -84,17 +90,19 @@ class RebuildScheduler(Generic[R]):
                 self._on_oom()
             traceback.print_exc()
         except Exception:
-            traceback.print_exc()
+            # A stale stitch can fail on state reset() cleared under it.
+            if generation == self._generation:
+                traceback.print_exc()
         finally:
             self._busy = False
 
     def drain(self) -> R | None:
         """Call once per frame/tick. Returns the most recently landed
         result, or None if nothing has landed since the last call."""
-        pending = self._pending
+        with self._lock:
+            pending, self._pending = self._pending, None
         if pending is None:
             return None
-        self._pending = None
         result, ids = pending
         self.last_rebuilt_ids = ids
         return result
@@ -103,5 +111,10 @@ class RebuildScheduler(Generic[R]):
         """Forgets the last-rebuilt-ids marker -- for a caller that just
         invalidated its own resident set wholesale (e.g. a compression-level
         change) and wants the next `maybe_kick` to be treated as a genuine
-        change rather than a no-op because the id set happens to match."""
-        self.last_rebuilt_ids = frozenset()
+        change rather than a no-op because the id set happens to match.
+        Also drops a landed result and any rebuild still running: both were
+        built from the invalidated set."""
+        with self._lock:
+            self._generation += 1
+            self._pending = None
+            self.last_rebuilt_ids = frozenset()

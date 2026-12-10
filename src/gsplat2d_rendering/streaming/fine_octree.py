@@ -22,6 +22,8 @@ time.
 """
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import torch
 
@@ -46,30 +48,43 @@ class FineOctreeCache:
         # each read from disk hands back a fresh, still-unpermuted model
         # even though the split computation itself never needs redoing.
         self._reorder_perm: dict[int, torch.Tensor] = {}
+        # Bumped by clear(): a split computed from a read that started
+        # before it is from the old data and must not be cached.
+        self.generation = 0
+        self._lock = threading.Lock()
 
-    def ensure(self, chunk_id: int, model: GaussianModel, verbose_log: bool = True) -> None:
+    def ensure(self, chunk_id: int, model: GaussianModel, verbose_log: bool = True,
+               generation: int | None = None) -> None:
         """Builds and caches `chunk_id`'s own local octree the first time
         this is called for it, then permutes `model` in place into that
         octree's leaf-contiguous order (on every call, not just the first --
         see module docstring: the split is cached, but the permutation must
         be re-applied to every fresh read). `verbose_log` defaults True
         since this typically fires once per chunk read, up to hundreds of
-        times per session -- see build_octree's own `verbose_log` param."""
-        if chunk_id not in self._octrees:
+        times per session -- see build_octree's own `verbose_log` param.
+        `generation`: `self.generation` read before `model` was; if clear()
+        ran since, nothing is cached or permuted (the caller drops the read)."""
+        with self._lock:
+            perm = self._reorder_perm.get(chunk_id)
+        if perm is None:
             xyz_np = model.xyz.float().cpu().numpy()
             local_octree = build_octree(xyz_np, leaf_max=self.leaf_max, verbose_log=verbose_log)
-            self._reorder_perm[chunk_id] = torch.from_numpy(
-                local_octree.flat_indices.copy()
-            ).to(model.xyz.device)
+            perm = torch.from_numpy(local_octree.flat_indices.copy()).to(model.xyz.device)
             # node_aabbs/node_offsets are unaffected by row order (per-leaf
             # bounds/counts, not row indices) -- only flat_indices needs
             # rewriting, to identity, since every future call for this
             # chunk_id will already be permuted by the reorder_ below before
             # stitch() ever sees it.
             local_octree.flat_indices = np.arange(model.xyz.shape[0], dtype=np.int64)
-            self._octrees[chunk_id] = local_octree
+            with self._lock:
+                if generation is not None and generation != self.generation:
+                    return
+                self._octrees[chunk_id] = local_octree
+                self._reorder_perm[chunk_id] = perm
+        elif generation is not None and generation != self.generation:
+            return
 
-        model.reorder_(self._reorder_perm[chunk_id], verbose_log=verbose_log)
+        model.reorder_(perm, verbose_log=verbose_log)
 
     def clear(self) -> None:
         """Drops every cached octree/permutation -- call this whenever
@@ -78,8 +93,10 @@ class FineOctreeCache:
         borderline point across an octant boundary, so a stale split isn't
         safe to keep for any resident chunk, not just the ones currently
         loaded)."""
-        self._octrees.clear()
-        self._reorder_perm.clear()
+        with self._lock:
+            self._octrees.clear()
+            self._reorder_perm.clear()
+            self.generation += 1
 
     def stitch(self, resident: dict[int, GaussianModel], device: str) -> tuple[GaussianModel, Octree]:
         """Assembles one combined `(GaussianModel, Octree)` over `resident`

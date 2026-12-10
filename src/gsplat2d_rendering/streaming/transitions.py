@@ -8,9 +8,8 @@ should be prefetched, etc. -- see tiers.py/manager.py for that).
 
 A single "keep last-known-good state" idiom for the two things that fail
 transiently:
-- A read that raises `MemoryError` (host-RAM exhaustion, not CUDA -- this
-  pool never touches the GPU itself, see manager.py for where the one GPU
-  upload chunk streaming does happen) puts that chunk id on a cooldown
+- A read that runs out of host RAM (`MemoryError`, or the RuntimeError a
+  torch CPU allocation raises; see `_is_oom`) puts that chunk id on a cooldown
   instead of retrying it every frame, and records it as `last_oom_chunk_id`
   for a caller to surface a warning from.
 - Any other exception during a read is logged and the transition is
@@ -26,6 +25,8 @@ import traceback
 from dataclasses import dataclass
 from typing import Callable, Generic, TypeVar
 
+import torch
+
 T = TypeVar("T")
 
 DEFAULT_MAX_CONCURRENT = 3
@@ -38,6 +39,17 @@ class TransitionResult(Generic[T]):
     kind: str            # caller-defined, e.g. "to_vram_from_disk" / "to_ram_from_disk"
     payload: T | None     # None means the transition failed (OOM or otherwise)
     tag: object = None    # caller-defined, e.g. the setting a stale result should be checked against
+
+
+def _is_oom(exc: BaseException) -> bool:
+    """torch reports a failed CPU allocation as a plain RuntimeError, not
+    MemoryError; treated as a generic failure, the chunk was retried every
+    frame with no cooldown."""
+    if isinstance(exc, (MemoryError, torch.OutOfMemoryError)):
+        return True
+    msg = str(exc)
+    return isinstance(exc, RuntimeError) and ("can't allocate memory" in msg
+                                              or "not enough memory" in msg)
 
 
 class TransitionPool(Generic[T]):
@@ -68,6 +80,7 @@ class TransitionPool(Generic[T]):
         # across load_fn itself, which can be a slow disk read.
         self._lock = threading.Lock()
         self.inflight: set[int] = set()
+        self._inflight_kind: dict[int, str] = {}
         self._pending: list[TransitionResult[T]] = []
         self._oom_cooldown_until: dict[int, float] = {}
         self.last_oom_chunk_id: int | None = None
@@ -78,29 +91,35 @@ class TransitionPool(Generic[T]):
     def slot_available(self) -> bool:
         return len(self.inflight) < self.max_concurrent
 
+    def inflight_count(self, kind: str) -> int:
+        with self._lock:
+            return sum(1 for k in self._inflight_kind.values() if k == kind)
+
     def spawn(self, chunk_id: int, kind: str, tag: object = None) -> None:
         """Caller's responsibility to have already checked `slot_available()`
         and `cooled_down(chunk_id)` -- this method doesn't re-check either,
         so a caller spawning without checking can exceed `max_concurrent`."""
-        self.inflight.add(chunk_id)
+        with self._lock:
+            self.inflight.add(chunk_id)
+            self._inflight_kind[chunk_id] = kind
         threading.Thread(target=self._worker, args=(chunk_id, kind, tag), daemon=True).start()
 
     def _worker(self, chunk_id: int, kind: str, tag: object) -> None:
+        payload = None
         try:
             payload = self._load_fn(chunk_id)
-            result = TransitionResult(chunk_id, kind, payload, tag)
-        except MemoryError:
-            self._oom_cooldown_until[chunk_id] = time.monotonic() + self.oom_cooldown_s
-            self.last_oom_chunk_id = chunk_id
-            if self._on_oom is not None:
-                self._on_oom(chunk_id)
-            result = TransitionResult(chunk_id, kind, None, tag)
-        except Exception:
-            traceback.print_exc()
-            result = TransitionResult(chunk_id, kind, None, tag)
+        except Exception as exc:
+            if _is_oom(exc):
+                self._oom_cooldown_until[chunk_id] = time.monotonic() + self.oom_cooldown_s
+                self.last_oom_chunk_id = chunk_id
+                if self._on_oom is not None:
+                    self._on_oom(chunk_id)
+            else:
+                traceback.print_exc()
         with self._lock:
-            self._pending.append(result)
+            self._pending.append(TransitionResult(chunk_id, kind, payload, tag))
             self.inflight.discard(chunk_id)
+            self._inflight_kind.pop(chunk_id, None)
 
     def drain(self) -> list[TransitionResult[T]]:
         """Returns (and clears) every transition that has landed since the
@@ -122,14 +141,17 @@ def spawn_tier_transitions(
     steady stream of `primary` candidates under continuous churn can't
     starve `secondary` out entirely (which would silently turn prefetch
     into a no-op under exactly the sustained-motion case it exists for).
+    Reads of `primary_kind` already in flight count against that cap:
+    counting only this call's spawns let every freed slot go to `primary`.
 
     Both id sets should already be reduced to genuine candidates by the
     caller (not already resident, not in flight, past any cooldown) -- this
     function only allocates pool slots between the two, it doesn't filter."""
     primary, secondary = list(primary), list(secondary)
     primary_slot_cap = (pool.max_concurrent - 1) if secondary else pool.max_concurrent
+    room = primary_slot_cap - pool.inflight_count(primary_kind)
     for i, chunk_id in enumerate(primary):
-        if i >= primary_slot_cap or not pool.slot_available():
+        if i >= room or not pool.slot_available():
             break
         pool.spawn(chunk_id, primary_kind, tag=tag)
     for chunk_id in secondary:

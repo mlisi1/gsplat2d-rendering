@@ -173,8 +173,9 @@ class ChunkManager:
         same background worker call that already pays for the chunk's disk
         read, instead of on whatever thread calls update()/
         initial_sync_load()."""
+        generation = self._fine.generation
         model = self._read_chunk(chunk_id)
-        self._fine.ensure(chunk_id, model)
+        self._fine.ensure(chunk_id, model, generation=generation)
         return model
 
     @staticmethod
